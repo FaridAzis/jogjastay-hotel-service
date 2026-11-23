@@ -1,4 +1,5 @@
 import {semanticDescription} from './semantic.mjs';
+import crsVocabulary from '../crs-vocabulary.json' with {type:'json'};
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
  * Database: Cloudflare D1, UI: frontend asli Ai, public/.
@@ -141,6 +142,55 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
   if(method==='GET'&&path==='/policy')return json({cancellation:POLICY,paymentMethods:METHODS});
+
+  // PR-2: JogjaStay membaca katalog JogjaTrans tanpa membuat reservasi partner.
+  const tm=path.match(/^\/hotels\/([^/]+)\/transport-options$/);
+  if(method==='GET'&&tm){
+    const hotel=await getHotel(db,decodeURIComponent(tm[1]));
+    const baseText=env.TRANSPORT_API_BASE_URL;
+    if(!baseText||!safePublicUrl(baseText))fail(503,'TRANSPORT_UNCONFIGURED','Alamat JogjaTrans belum dikonfigurasi dengan HTTPS publik');
+    const base=new URL(baseText);
+    const target=new URL('/api/v1/rentals/vehicles',base);
+    if(!safePublicUrl(target.href)||target.origin!==base.origin)fail(503,'TRANSPORT_UNCONFIGURED','Endpoint Transport tidak aman');
+    const startDate=q.get('startDate')||plusDays(1);
+    const endDate=q.get('endDate')||startDate;
+    const validRentalDay=(d)=>{
+      if(typeof d!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d))return false;
+      const value=new Date(d+'T00:00:00Z');
+      return Number.isFinite(value.getTime())&&value.toISOString().slice(0,10)===d&&d>=today()&&d<=plusDays(180);
+    };
+    const days=Math.round((Date.parse(endDate+'T00:00:00Z')-Date.parse(startDate+'T00:00:00Z'))/86400000)+1;
+    if(!validRentalDay(startDate)||!validRentalDay(endDate)||!Number.isInteger(days)||days<1||days>30)
+      fail(400,'INVALID_RENTAL_DATES','Rentang rental 1–30 hari, mulai hari ini sampai 180 hari ke depan');
+    target.searchParams.set('startDate',startDate);
+    target.searchParams.set('endDate',endDate);
+    target.searchParams.set('type','all');
+    target.searchParams.set('withDriver','false');
+    let response;
+    try{response=await fetch(target,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(5000)});}
+    catch{fail(502,'TRANSPORT_UNAVAILABLE','JogjaTrans tidak dapat dihubungi');}
+    if(!response.ok)fail(502,'TRANSPORT_UPSTREAM_ERROR','JogjaTrans mengembalikan HTTP '+response.status);
+    let payload;try{payload=await response.json();}catch{fail(502,'TRANSPORT_BAD_RESPONSE','JogjaTrans tidak mengembalikan JSON');}
+    if(!Array.isArray(payload?.vehicles))fail(502,'TRANSPORT_BAD_RESPONSE','Format katalog rental JogjaTrans tidak sesuai kontrak');
+    const vehicles=payload.vehicles.map(v=>{
+      if(!v||typeof v.id!=='string'||!v.id||typeof v.name!=='string'||!v.name||
+        !Number.isFinite(Number(v.dailyPrice))||Number(v.dailyPrice)<0||
+        !Number.isFinite(Number(v.totalPrice))||Number(v.totalPrice)<0||
+        !Number.isSafeInteger(Number(v.unitsAvailable))||Number(v.unitsAvailable)<0||
+        typeof v.available!=='boolean'||!['mobil','motor'].includes(v.type))
+        fail(502,'TRANSPORT_BAD_RESPONSE','Ada data kendaraan yang tidak sesuai kontrak JogjaTrans');
+      return {provider:'transport',entityType:'vehicle_rental',resourceId:v.id,regionId:null,
+        id:v.id,name:v.name,type:v.type,price:Number(v.dailyPrice),dailyPrice:Number(v.dailyPrice),
+        totalPrice:Number(v.totalPrice),priceUnit:'day',currency:'IDR',
+        unitsAvailable:Number(v.unitsAvailable),available:v.available,days,
+        driverAvailable:!!v.driverAvailable,description:v.description||'',imageUrl:null};
+    });
+    const region=crsVocabulary.regions.find(r=>r.label===hotel.city);
+    return json({hotelId:hotel.id,city:hotel.city,regionId:region?.conceptId||null,
+      source:'JogjaTrans',startDate,endDate,days,vehicles,total:vehicles.length,
+      note:'Katalog kendaraan tidak terikat wilayah. Harga rental merupakan estimasi dan booking dilakukan pada JogjaTrans.'});
+  }
+
   if(method==='GET'&&path==='/wisata/tickets/capability')return json({bookingAvailable:await wisataBookingReady(env)});
   let tmatch=path.match(/^\/wisata\/destinations\/([^/]+)\/availability$/);
   if(method==='GET'&&tmatch){
@@ -310,10 +360,11 @@ export default {
       return withHeaders(new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, Authorization, X-API-Key, X-Booking-Token, Idempotency-Key','Access-Control-Allow-Methods':'GET,POST,PATCH,PUT,DELETE,OPTIONS','Vary':'Origin'}}),req,env);
     }
     if(['POST','PUT','PATCH','DELETE'].includes(method)&&!hasOrigin(req))fail(403,'INVALID_ORIGIN','Permintaan lintas situs ditolak');
-    if(method==='GET'&&pathname==='/health'){
+    if(method==='GET'&&(pathname==='/health'||pathname==='/api/v1/health')){
       const row=await one(env.DB,'SELECT COUNT(*) n FROM hotels');return withHeaders(json({status:'ok',service:'hotel-service',database:'D1',hotels:row.n}),req,env);
     }
     if(method==='GET'&&pathname==='/api/docs')return withHeaders(await respondAsset(env,req,'/docs'),req,env);
+    if(method==='GET'&&pathname==='/api/v1/semantic')return withHeaders(json(crsVocabulary),req,env);
     if(method==='GET'&&pathname==='/api/v1/semantic/regions')return withHeaders(json(semanticDescription),req,env);
     if(method==='GET'&&pathname==='/api/openapi.json')return withHeaders(json(simpleOpenapi()),req,env);
     if(method==='GET'&&pathname==='/api/v1')return withHeaders(json({service:'hotel-service',version:'v1',docs:'/api/docs',openapi:'/api/openapi.json',endpoints:['/regions','/hotels','/rooms','/hotel-bookings','/partner/bookings','/hotels/{id}/recommendations','/auth/login','/admin/*']}),req,env);
