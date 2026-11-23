@@ -1,4 +1,4 @@
-import {hotelCityFromAny,wisataSlugFromAny,asDestination} from './semantic.mjs';
+import {hotelCityFromAny,wisataSlugFromAny,asDestination,semanticRegion} from './semantic.mjs';
 export const REGIONS = Object.freeze(['Kota Yogyakarta','Sleman','Bantul','Gunungkidul','Kulon Progo']);
 export const METHODS = Object.freeze(['transfer','kartu','e-wallet','qris','tunai']);
 export const POLICY = 'Refund 100% jika dibatalkan ≥ 3 hari sebelum check-in, 50% jika 1–2 hari sebelumnya, dan tanpa refund pada hari check-in.';
@@ -15,8 +15,8 @@ export function validRange(a,b,{allowPast=false}={}){
   return nights;
 }
 export const split=s=>String(s||'').split(',').map(x=>x.trim()).filter(Boolean);
-export const toHotel=h=>({hotelId:h.id,name:h.name,address:h.address,city:h.city,rating:h.rating,area:h.area,description:h.description,imageUrl:h.image_url});
-export const toRoom=r=>({roomId:r.id,hotelId:r.hotel_id,roomType:r.room_type,pricePerNight:r.price_per_night,capacity:r.capacity,totalUnits:r.total_units,sizeM2:r.size_m2,bedType:r.bed_type,description:r.description,facilities:split(r.facilities),imageUrl:r.image_url});
+export const toHotel=h=>({hotelId:h.id,name:h.name,address:h.address,city:h.city,rating:h.rating,area:h.area,description:h.description,imageUrl:h.image_url,provider:'hotel',entityType:'lodging',resourceId:h.id,regionId:semanticRegion(h.city)?.conceptId||null,price:null,priceUnit:'night',currency:'IDR'});
+export const toRoom=r=>({roomId:r.id,hotelId:r.hotel_id,roomType:r.room_type,name:r.room_type+' Room',pricePerNight:r.price_per_night,price:r.price_per_night,priceUnit:'night',currency:'IDR',provider:'hotel',entityType:'lodging',resourceId:r.id,regionId:semanticRegion(r.hotel_city||r.city)?.conceptId||null,capacity:r.capacity,totalUnits:r.total_units,sizeM2:r.size_m2,bedType:r.bed_type,description:r.description,facilities:split(r.facilities),imageUrl:r.image_url});
 export const isoNow=()=>new Date().toISOString();
 export const localToday=()=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}`;};
 export const nights=(a,b)=>(Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/86400000;
@@ -32,7 +32,7 @@ export function toBooking(b){return {
   bookingId:b.id,hotelId:b.hotel_id,hotelName:b.hotel_name,roomId:b.room_id,roomType:b.room_type,roomImageUrl:b.room_image,
   guestName:b.guest_name,guestEmail:b.guest_email||null,guestPhone:b.guest_phone||null,guests:b.guests,
   checkIn:b.check_in_date,checkOut:b.check_out_date,nights:nights(b.check_in_date,b.check_out_date),totalPrice:b.total_price,
-  status:b.status,source:b.source,notes:b.notes||'',createdAt:b.created_at,
+  status:b.status,reservationState:({confirmed:'reserved',checked_in:'in_progress',checked_out:'completed',cancelled:'cancelled'})[b.status]||'unknown',paymentState:b.payment_status,source:b.source,notes:b.notes||'',createdAt:b.created_at,
   payment:{status:b.payment_status,method:b.payment_method||null,paidAmount:b.paid_amount,paidAt:b.paid_at||null,refundAmount:b.refund_amount},
   checkedInAt:b.checked_in_at||null,checkedOutAt:b.checked_out_at||null,cancelledAt:b.cancelled_at||null,cancelReason:b.cancel_reason||null,cancellation:cancellation(b)
 };}
