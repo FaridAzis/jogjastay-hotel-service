@@ -856,7 +856,7 @@ function inboundHotelOffer() {
   const hotelId = params.get('hotelId') || '';
   const checkIn = params.get('checkIn') || '';
   const checkOut = params.get('checkOut') || '';
-  const validDay = value => /^\\d{4}-\\d{2}-\\d{2}$/.test(value) &&
+  const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
     !Number.isNaN(Date.parse(value + 'T00:00:00Z')) &&
     new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
   if (checkIn || checkOut) {
