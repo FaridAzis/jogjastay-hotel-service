@@ -849,11 +849,51 @@ function openCancel(b) {
   };
 }
 
+// ---------- Inbound offer from JogjaTrans ----------
+// Only accept public hotel ID and date context. Never import booking tokens, names or phone.
+function inboundHotelOffer() {
+  const params = new URLSearchParams(location.search);
+  const hotelId = params.get('hotelId') || '';
+  const checkIn = params.get('checkIn') || '';
+  const checkOut = params.get('checkOut') || '';
+  const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(value + 'T00:00:00Z')) &&
+    new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+  if (checkIn || checkOut) {
+    const nights = validDay(checkIn) && validDay(checkOut)
+      ? (Date.parse(checkOut + 'T00:00:00Z') - Date.parse(checkIn + 'T00:00:00Z')) / 86400000
+      : 0;
+    if (nights >= 1 && nights <= 30 && checkIn >= isoOffset(0)) {
+      $('#checkIn').value = checkIn;
+      $('#checkOut').value = checkOut;
+    } else {
+      toast('Tanggal dari aplikasi mitra tidak berlaku. Silakan pilih kembali.', false);
+    }
+  }
+  syncDates();
+  state.checkIn = $('#checkIn').value;
+  state.checkOut = $('#checkOut').value;
+  state.guests = +$('#guestCount').value;
+  return /^[A-Za-z0-9_-]{1,40}$/.test(hotelId) ? hotelId : '';
+}
+
 // ---------- Init ----------
 (async function init() {
-  $('#checkIn').value = isoOffset(1); $('#checkOut').value = isoOffset(3); syncDates();
-  state.checkIn = $('#checkIn').value; state.checkOut = $('#checkOut').value; state.guests = +$('#guestCount').value;
+  $('#checkIn').value = isoOffset(1); $('#checkOut').value = isoOffset(3);
+  const requestedHotelId = inboundHotelOffer();
   renderRecent();
-  try { await loadHotels(); } catch (e) { $('#hotelGrid').innerHTML = `<div class="empty">Gagal memuat hotel: ${esc(e.message)}</div>`; }
+  try {
+    await loadHotels();
+    if (requestedHotelId) {
+      const hotel = state.hotels.find(h => h.hotelId === requestedHotelId);
+      if (hotel) {
+        setAreaFilter(hotel.city);
+        setHotel(hotel.hotelId);
+        $('#rooms').scrollIntoView({ behavior: 'smooth' });
+      } else {
+        toast('Hotel pilihan mitra tidak tersedia. Pilih hotel lain.', false);
+      }
+    }
+  } catch (e) { $('#hotelGrid').innerHTML = `<div class="empty">Gagal memuat hotel: ${esc(e.message)}</div>`; }
   loadRooms();
 })();

@@ -1,0 +1,34 @@
+name: Verify JogjaStay deep-link handoff
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feat/jogjatrans-deep-links]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check UI and existing hotel tests
+        run: |
+          node --check public/app.js
+          npm install --no-audit --no-fund
+          npm test
+      - name: Install Chromium for handoff test
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Verify selected hotel and date prefill locally
+        run: node test/deep-link-browser-smoke.mjs
+      - name: Upload browser failure screenshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotel-deep-link-browser-failure
+          path: hotel-deep-link-failure.png
+          if-no-files-found: ignore
