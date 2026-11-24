@@ -371,3 +371,30 @@ test('same-account rental catalog uses HTTP service binding instead of public Wo
    assert.equal(unavailable.status,502);assert.equal(unavailable.data.code,'TRANSPORT_UNAVAILABLE');
  }finally{globalThis.fetch=old;delete env.TRANSPORT_SERVICE;}
 });
+
+test('email lookup mode: no private token, protected detail and interests, normalized email and rate limit',async()=>{
+ const room=(await call('/api/v1/hotels/H01')).data.rooms[0];
+ const body={hotelId:'H01',roomId:room.roomId,guestName:'Email lookup test',guestEmail:'Lookup+Test@example.com',guests:1,checkIn:addDays(101),checkOut:addDays(103),lookupMode:'email'};
+ const created=await call('/api/v1/hotel-bookings','POST',body);
+ assert.equal(created.status,201,JSON.stringify(created.data));
+ assert.equal(created.data.accessToken,undefined);
+ const id=created.data.bookingId,path='/api/v1/hotel-bookings/'+id;
+ const h={'X-Booking-Email':encodeURIComponent(' lookup+test@EXAMPLE.com '),'CF-Connecting-IP':'192.0.2.11'};
+ const wrong={'X-Booking-Email':'wrong@example.com','CF-Connecting-IP':'192.0.2.12'};
+ assert.equal((await call(path)).status,403);
+ assert.equal((await call(path,'GET',undefined,wrong)).status,403);
+ const detail=await call(path,'GET',undefined,h);assert.equal(detail.status,200);assert.equal(detail.data.guestName,body.guestName);
+ assert.equal((await call(path+'/interests','GET',undefined,h)).status,200);
+ assert.equal((await call(path+'/interests','POST',{vehicle:null,wisata:[]},h)).status,200);
+ assert.equal((await call(path+'/interests','POST',{vehicle:null,wisata:[]},wrong)).status,403);
+ assert.equal((await call(path,'DELETE',{reason:'wrong email'},wrong)).status,403);
+ const missing=await call('/api/v1/hotel-bookings/HB-0000000000000000','GET',undefined,wrong);
+ assert.equal(missing.status,403);assert.equal(missing.data.code,'BOOKING_ACCESS_DENIED');
+ for(let i=0;i<6;i++)assert.equal((await call(path,'GET',undefined,wrong)).status,403);
+ assert.equal((await call(path,'GET',undefined,wrong)).status,429);
+ assert.equal((await call(path,'DELETE',{reason:'test cleanup'},h)).status,200);
+ assert.equal((await call('/api/v1/hotel-bookings','POST',{...body,guestEmail:''})).status,400);
+ const legacy=await call('/api/v1/hotel-bookings','POST',{...body,lookupMode:undefined,checkIn:addDays(105),checkOut:addDays(106)});
+ assert.equal(legacy.status,201);assert.ok(legacy.data.accessToken);
+ assert.equal((await call('/api/v1/hotel-bookings/'+legacy.data.bookingId,'GET',undefined,h)).status,200);
+});
