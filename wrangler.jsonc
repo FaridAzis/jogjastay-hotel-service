@@ -19,5 +19,11 @@
   "vars": {
     "WISATA_DESTINATIONS_PATH": "/api/v1/destinations",
     "WISATA_API_BASE_URL": "https://wisata-jogja-ten.vercel.app"
-  }
+  },
+  "services": [
+    {
+      "binding": "TRANSPORT_SERVICE",
+      "service": "jogjatrans-service"
+    }
+  ]
 }
