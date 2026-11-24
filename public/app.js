@@ -696,7 +696,7 @@ function openBooking(r) {
         hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value.trim(), guestPhone: form.guestPhone.value,
         guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value });
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
-      const res=await api('/hotel-bookings',{method:'POST',headers:{'Idempotency-Key':bookingKey},body});
+      const res=await api('/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':bookingKey},body});
       store.add(res.bookingId, name, res.accessToken);
       showSuccess({...res,paymentMethod:res.paymentMethod||form.paymentMethod.value}, r, name, selectedAddon, stay);
       loadRooms(); renderRecent();
