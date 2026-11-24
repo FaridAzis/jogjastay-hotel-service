@@ -88,3 +88,22 @@ Jalankan pengujian lokal dengan `npm test` dan pengecekan API online dengan `npm
 - Kuota tiket dan pemesanan lintas aplikasi memerlukan pemeriksaan API Wisata dan kontrak yang mendukung penyimpanan persisten.
 
 Pemesanan tiket Wisata dari JogjaStay belum diaktifkan karena kontrak reservasi dan persistensi data Wisata masih perlu dipastikan. Kondisi tersebut tidak menghalangi pengambilan informasi destinasi maupun pengecekan harga dan kuota.
+
+
+## Keselarasan dengan CRS lintas layanan v0.1.1
+
+Ontologi Hotel–Wisata v1.0.0 tetap digunakan sebagai kamus lokal. CRS v0.1.1 adalah kamus bersama untuk Hotel, Wisata, Transport, dan Itinerary. Lima konsep wilayah mempunyai identitas yang sama:
+
+| Label Hotel | conceptId CRS |
+| --- | --- |
+| Kota Yogyakarta | `diy:kota-yogyakarta` |
+| Sleman | `diy:kabupaten-sleman` |
+| Bantul | `diy:kabupaten-bantul` |
+| Gunungkidul | `diy:kabupaten-gunungkidul` |
+| Kulon Progo | `diy:kabupaten-kulon-progo` |
+
+Fixture [crs-v0.1.1-fixture.json](ontology/crs-v0.1.1-fixture.json) adalah cuplikan wilayah dan pemetaan status dari [commit JogjaTrans d40b68b](https://github.com/FaridAzis/jogjatrans-service/blob/d40b68ba5818281ce0de757642ea99e821d0f291/crs-vocabulary.json). Tes `test/crs-alignment.test.mjs` membandingkan ID, label, kode Wisata, dan jenis administrasi secara langsung. Kesamaan konsep wilayah tidak berarti kesamaan ID sumber daya atau satuan harga.
+
+Status pemesanan terpisah dari pembayaran. Hotel memakai `unpaid`, `paid`, `refunded`, dan `partially_refunded` sebagai pencatatan internal; perjalanan Transport lama memakai `not_applicable`, sedangkan rental mempunyai status sendiri. Check-in hotel dapat menjadi **saran** tanggal kunjungan atau awal rental, bukan aturan kesetaraan tanggal. Check-out merupakan saran tanggal akhir rental yang inklusif; biaya rental tetap dihitung oleh JogjaTrans.
+
+Tautan keluar menggunakan ID tujuan dan tanggal, bukan token, data tamu, atau harga. Pemesanan dan pembayaran tetap pada masing-masing penyedia. Penyelarasan fixture ini tidak menyatakan semua repositori telah disinkronkan.
