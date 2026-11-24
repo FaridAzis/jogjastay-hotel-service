@@ -1,0 +1,91 @@
+// Browser regression against a local mock server. No production reservations or partner calls.
+import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,readFileSync('public/'+x)]));
+const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
+const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
+const dest=(wisataId,city)=>({wisataId,name:'Destinasi '+wisataId,city,description:'Uji',price:15000,imageUrl:null,url:null});
+let destinations=[dest('101','Sleman')],bookingPosts=0,unexpectedWrites=0;
+const server=createServer((req,res)=>{
+  const u=new URL(req.url,'http://localhost');
+  const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
+  if(req.method==='POST'&&u.pathname==='/api/v1/hotel-bookings'){
+    bookingPosts++;
+    return reply(JSON.stringify({bookingId:'HB-TEST1',accessToken:'SECRET-ACCESS-TOKEN',totalPrice:550000,status:'confirmed'}),'application/json',201);
+  }
+  if(req.method!=='GET'){unexpectedWrites++;return reply('{}','application/json',500)}
+  if(u.pathname==='/')return reply(assets['index.html'],'text/html; charset=utf-8');
+  if(u.pathname==='/app.js')return reply(assets['app.js'],'application/javascript; charset=utf-8');
+  if(u.pathname==='/style.css')return reply(assets['style.css'],'text/css; charset=utf-8');
+  if(u.pathname==='/api/v1/hotels')return reply(JSON.stringify([hotel]));
+  if(u.pathname==='/api/v1/rooms')return reply(JSON.stringify([room]));
+  if(u.pathname==='/api/v1/hotels/H-TEST/recommendations')return reply(JSON.stringify({destinations}));
+  return reply('','text/plain',404);
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const base='http://127.0.0.1:'+server.address().port;
+const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+const errors=[];
+const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+const d1=day(10),d2=day(12);
+let page;
+async function open(query,viewport={width:1280,height:900}){
+  const p=await browser.newPage({viewport,locale:'id-ID',timezoneId:'Asia/Jakarta'});
+  p.on('pageerror',e=>errors.push(e.message));
+  await p.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
+  await p.goto(base+'/'+query,{waitUntil:'domcontentloaded'});
+  await p.waitForFunction(()=>document.querySelector('#hotelFilter')?.value==='H-TEST',null,{timeout:15000});
+  return p;
+}
+async function verifyLink(link,expected){
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'),expected);
+  assert.equal(await link.getAttribute('target'),'_blank');
+  assert.match(await link.getAttribute('rel'),/noopener/);
+  assert.match(await link.getAttribute('rel'),/noreferrer/);
+  const href=new URL(expected);
+  for(const key of href.searchParams.keys())assert.ok(['destinationId','visitDate','region','startDate','endDate'].includes(key),'Unexpected URL field: '+key);
+}
+const wisataUrl='https://wisata-jogja-ten.vercel.app/?destinationId=101&visitDate='+d1+'&region=Sleman#/wisata/101';
+try{
+  page=await open('?hotelId=H-TEST&checkIn='+d1+'&checkOut='+d2);
+  await page.locator('[data-wisata-detail="0"]').click();
+  await verifyLink(page.locator('a[data-wisata-open]'),wisataUrl);
+  assert.equal(bookingPosts,0);
+  await page.screenshot({path:'hotel-outbound-wisata.png'});
+  await page.keyboard.press('Escape');
+  await page.locator('[data-book="R-TEST"]').click();
+  await page.fill('#bookForm [name=guestName]','Tamu Uji');
+  await page.fill('#bookForm [name=guestEmail]','test@example.com');
+  await page.fill('#bookForm [name=guestPhone]','081234567890');
+  await page.click('#bookBtn');
+  await verifyLink(page.locator('a[data-trans-open]'),'https://jogjatrans-service.jogjawisata.workers.dev/mobil?startDate='+d1+'&endDate='+d2);
+  await verifyLink(page.locator('a[data-post-wisata-open]').first(),wisataUrl);
+  assert.equal(bookingPosts,1,'Only one mocked booking');
+  await page.locator('a[data-trans-open]').scrollIntoViewIfNeeded();
+  await page.screenshot({path:'hotel-outbound-transport.png'});
+  await page.close();
+  // Negative IDs and dates, small viewport.
+  destinations=[dest('101','Jogja'),dest('0101','Sleman'),dest('abc','Sleman')];
+  page=await open('?hotelId=H-TEST',{width:390,height:844});
+  await page.evaluate(()=>{state.checkIn='2026-02-30'});
+  await page.locator('[data-wisata-detail="0"]').click();
+  await verifyLink(page.locator('a[data-wisata-open]'),'https://wisata-jogja-ten.vercel.app/?destinationId=101#/wisata/101');
+  await page.keyboard.press('Escape');
+  for(const i of [1,2]){
+    await page.locator('[data-wisata-detail="'+i+'"]').click();
+    assert.equal(await page.locator('a[data-wisata-open]').count(),0);
+    await page.keyboard.press('Escape');
+  }
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'No horizontal overflow');
+  assert.equal(bookingPosts,1);
+  assert.equal(unexpectedWrites,0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS outbound links, selected destination, booking dates, privacy, invalid IDs and mobile viewport; one mock booking only.');
+}catch(e){
+  console.error(e.stack||e.message,errors);
+  if(page)await page.screenshot({path:'hotel-outbound-failure.png',fullPage:true}).catch(()=>{});
+  process.exitCode=1;
+}finally{await browser.close();await new Promise(resolve=>server.close(resolve))}
