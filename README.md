@@ -16,7 +16,7 @@ Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikemb
 - Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
 - Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
 - Pilihan metode pembayaran tunai, transfer, atau QRIS saat reservasi; metode pilihan disimpan tanpa mengubah status pembayaran menjadi lunas.
-- Staf dapat membuka draf email kepada tamu dari detail reservasi. Email dikirim manual melalui aplikasi email staf; tidak ada pengiriman otomatis atau penyertaan kode akses privat.
+- Konfirmasi email transaksional otomatis setelah reservasi website tersimpan, menggunakan Brevo apabila kredensial pengiriman telah dikonfigurasi. Staf juga dapat membuka draf email sebagai komunikasi tambahan. Kode akses privat tidak disertakan dalam email.
 - REST API untuk konsumen Itinerary dengan autentikasi Bearer dan dukungan idempotensi.
 
 ## Arsitektur
@@ -114,6 +114,19 @@ npx wrangler deploy --config wrangler.jsonc --keep-vars
 
 GitHub Actions dapat melakukan deploy otomatis pada `main` jika repository memiliki `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID`. Jika belum tersedia, deploy manual dengan akun Cloudflare pemilik Worker. Database dan konfigurasi yang sudah digunakan tetap dipertahankan.
 
+### Aktivasi email konfirmasi
+
+Gunakan akun Brevo yang dikelola tim dan tambahkan alamat pengirim yang sudah diverifikasi. Ikuti persyaratan autentikasi domain penyedia jika diperlukan. Simpan API key dan alamat pengirim sebagai secret pada Worker yang sudah ada, bukan di repository.
+
+```bash
+npx wrangler secret put BREVO_API_KEY
+npx wrangler secret put BOOKING_EMAIL_FROM
+```
+
+Masukkan nilai hanya saat Terminal meminta input. Tidak perlu mengubah database atau melakukan seed ulang. Referensi: [API email transaksional Brevo](https://developers.brevo.com/docs/send-a-transactional-email).
+
+Setelah kode terbaru ter-deploy dan kedua secret tersedia, uji satu reservasi dengan data pengujian dan alamat email milik tim. Periksa status di halaman konfirmasi dan kotak masuk/spam. Tes otomatis menggunakan penyedia tiruan dan tidak mengirim email sungguhan. Pengiriman email hanya dipicu setelah booking website baru berhasil disimpan; retry dengan idempotency key yang sama tidak mengirim ulang. Reservasi partner tetap menggunakan kontrak yang ada.
+
 ## Validasi
 
 ```bash
@@ -134,7 +147,7 @@ Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, me
 - Rekomendasi wisata berdasarkan kabupaten/kota, bukan jarak.
 - Pemesanan tiket melalui backend Hotel tetap dikunci sampai kontrak partner Wisata memenuhi persyaratan. Gunakan tautan ke aplikasi Wisata untuk melanjutkan.
 - Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
-- Komunikasi email menggunakan draf manual (mailto), bukan SMTP atau pengiriman otomatis. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
+- Konfirmasi email membutuhkan pengirim terverifikasi dan kredensial Brevo. Status `accepted` berarti permintaan diterima penyedia, bukan jaminan email sudah masuk kotak masuk. Gangguan email tidak membatalkan reservasi. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
 
 ## Dokumentasi pendukung
 
