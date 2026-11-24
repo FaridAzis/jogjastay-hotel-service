@@ -166,3 +166,7 @@ Proyek akademik, 2026.
 ### Konfigurasi Wisata → Stay
 
 Pada Vercel milik tim Wisata, set `HOTEL_API_URL=https://jogjastay-hotel-service.jogjawisata.workers.dev` dan `HOTEL_SEARCH_PATH=/api/v1/hotels`, lalu redeploy. Katalog hotel tidak membutuhkan token; `HOTEL_API_KEY` boleh kosong. Parameter `region=kabupaten-sleman` dan `city=Sleman` diterima sebagai padanan. CRS bersama tersedia melalui `/api/v1/semantic`, sedangkan `/api/v1/semantic/regions` tetap menyajikan ontologi lokal. Status HTTP 503 dari proxy Wisata sebelum konfigurasi tidak membuktikan layanan Hotel gagal.
+
+### Koneksi Hotel → Transport dalam Cloudflare
+
+Worker JogjaStay menggunakan HTTP Service Binding `TRANSPORT_SERVICE` ke Worker `jogjatrans-service` untuk katalog rental. Ini selaras dengan binding `HOTEL_SERVICE` pada JogjaTrans. Kontrak HTTP/JSON, alamat tautan pengguna, dan CRS tetap sama; tidak ada perubahan pada JogjaTrans. Pada pengujian lokal tanpa binding, adapter menggunakan fetch yang dapat ditirukan. Kegagalan katalog mitra tetap menghasilkan 502 tanpa memengaruhi reservasi kamar. Deploy hanya perlu memperbarui Worker Hotel; migrasi 001 yang sudah diterapkan tidak perlu diulang.

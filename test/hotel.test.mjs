@@ -345,3 +345,29 @@ test('optional provider interests are saved by booking owner without partner wri
    assert.deepEqual((await call(path,'GET',undefined,h)).data,{vehicle:null,wisata:[]});
  }finally{globalThis.fetch=old;delete env.WISATA_API_BASE_URL;}
 });
+
+test('same-account rental catalog uses HTTP service binding instead of public Worker fetch',async()=>{
+ const old=globalThis.fetch;
+ let bound=0;
+ env.TRANSPORT_SERVICE={fetch:async request=>{
+   assert.equal(request.method,'GET');
+   const url=new URL(request.url);
+   assert.equal(url.pathname,'/api/v1/rentals/vehicles');
+   assert.equal(url.searchParams.get('type'),'mobil');
+   assert.equal(url.searchParams.get('withDriver'),'true');
+   assert.equal(request.headers.get('accept'),'application/json');
+   const startDate=url.searchParams.get('startDate'),endDate=url.searchParams.get('endDate');
+   bound++;
+   return Response.json({startDate,endDate,vehicles:[{id:'BRIO',name:'Honda Brio',type:'mobil',withDriver:true,startDate,endDate,totalPrice:600000,unitsAvailable:2,available:true,seats:5}]});
+ }};
+ globalThis.fetch=async()=>{throw Error('Public same-zone fetch must not be used when binding exists');};
+ try{
+   const a=addDays(10),b=addDays(12);
+   const result=await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+b+'&type=mobil&withDriver=true');
+   assert.equal(result.status,200,JSON.stringify(result.data));
+   assert.equal(result.data.vehicles[0].id,'BRIO');assert.equal(bound,1);
+   env.TRANSPORT_SERVICE.fetch=async()=>new Response('Unavailable',{status:503});
+   const unavailable=await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+b+'&type=mobil&withDriver=true');
+   assert.equal(unavailable.status,502);assert.equal(unavailable.data.code,'TRANSPORT_UNAVAILABLE');
+ }finally{globalThis.fetch=old;delete env.TRANSPORT_SERVICE;}
+});
