@@ -130,3 +130,9 @@ node test/outbound-links-live-smoke.mjs
 `check:interop` memeriksa API Wisata dan rekomendasi Hotel pada lima wilayah melalui GET publik. Tes live membutuhkan jaringan dan deployment yang berjalan. Jangan menggunakan data pribadi atau pembayaran nyata untuk demonstrasi.
 
 Bukti kelulusan tes lokal, deployment, dan pengujian lintas layanan dicatat secara terpisah. Hasil mock bukan bukti transaksi produksi.
+
+## Finalisasi handoff I5 — kandidat revisi
+
+Tautan setelah reservasi mengirim konteks publik `from=jogjastay&hotelId=<id>&checkIn=YYYY-MM-DD&checkOut=YYYY-MM-DD`. Navigasi umum tetap menuju beranda JogjaTrip. Tautan tidak membawa token, kode reservasi, identitas tamu atau harga dan tidak membuat pemesanan. JogjaTrip harus memvalidasi ID dan tanggal, meminta pilihan kamar dan persetujuan baru, serta mengulang quote sebelum checkout. Penerimaan prefill belum dapat diklaim sampai source JogjaTrip mengimplementasikan penerima dan pengujian gabungan lulus.
+
+Workflow `Verify JogjaStay live handoff (read-only)` dapat dijalankan secara independen dari deployment otomatis untuk memeriksa versi live yang telah dideploy manual. Booking dan penyimpanan minat dalam tes outbound dicegat dengan mock; tidak ada transaksi produksi. Kredensial deployment tetap wajib dipasang oleh pemilik akun Cloudflare; jangan mengubah job deploy menjadi PASS ketika secret belum ada. Catat versi yang diuji, hasil CI, dan bukti browser secara terpisah.
