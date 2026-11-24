@@ -77,22 +77,23 @@ document.addEventListener('error', (e) => {
 }, true);
 
 const store = {
-  get() { try { return JSON.parse(localStorage.getItem('jogjastay.bookings') || '[]'); } catch { return []; } },
-  add(id, name, token) {
+  get() {
     try {
-      const list = this.get().filter((b) => b.id !== id);
-      list.unshift({ id, name, token }); localStorage.setItem('jogjastay.bookings', JSON.stringify(list.slice(0, 5)));
-    } catch { /* storage tidak tersedia */ }
+      const raw=JSON.parse(localStorage.getItem('jogjastay.bookings')||'[]');
+      const list=(Array.isArray(raw)?raw:[]).filter(b=>typeof b?.id==='string').map(b=>({id:b.id}));
+      // Remove old private tokens and guest names from recent-booking storage.
+      localStorage.setItem('jogjastay.bookings',JSON.stringify(list));
+      return list;
+    } catch { return []; }
+  },
+  add(id) {
+    try {
+      const list=this.get().filter(b=>b.id!==id);list.unshift({id});
+      localStorage.setItem('jogjastay.bookings',JSON.stringify(list.slice(0,5)));
+    } catch {}
   },
 };
-
-function bookingToken(id) {
-  const currentId=$('#lookupId')?.value.trim().toUpperCase();
-  const entered=currentId===id ? $('#lookupToken')?.value.trim() : '';
-  const saved=store.get().find(b=>b.id===id)?.token;
-  return entered || saved || '';
-}
-const bookingHeaders = (id) => ({ 'X-Booking-Token': bookingToken(id) });
+const bookingHeaders = email => ({'X-Booking-Email':encodeURIComponent(email.trim())});
 
 // ---------- Modal ----------
 const modal = $('#modal'), panel = $('#modalPanel');
@@ -580,9 +581,9 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{}){
 function partnerPanelMarkup(){
   return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p><h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div><h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p></section>';
 }
-async function mountPartnerInterests(root,stay,hotelId,bookingId,token,initial=null){
+async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=null){
   if(!root)return;
-  const endpoint='/hotel-bookings/'+encodeURIComponent(bookingId)+'/interests',headers={'Content-Type':'application/json','X-Booking-Token':token};
+  const endpoint='/hotel-bookings/'+encodeURIComponent(bookingId)+'/interests',headers={'Content-Type':'application/json',...bookingHeaders(email)};
   const note=root.querySelector('[data-interests-status]'),save=root.querySelector('[data-save-interests]'),list=root.querySelector('[data-wisata-choices]'),links=root.querySelector('[data-rental-link]');
   save.disabled=true;
   let saved={vehicle:null,wisata:[]};
@@ -813,11 +814,12 @@ function openBooking(r) {
     try {
       const body=JSON.stringify({
         hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value.trim(), guestPhone: form.guestPhone.value,
-        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value });
+        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value, lookupMode:'email' });
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
       const res=await api('/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':bookingKey},body});
-      store.add(res.bookingId, name, res.accessToken);
-      showSuccess({...res,paymentMethod:res.paymentMethod||form.paymentMethod.value}, r, name, selectedAddon, stay,selectedVehicle);
+      const email=form.guestEmail.value.trim();
+      store.add(res.bookingId);
+      showSuccess({...res,paymentMethod:res.paymentMethod||form.paymentMethod.value}, r, name, selectedAddon, stay,selectedVehicle,email);
       loadRooms(); renderRecent();
     } catch (err) {
       $('#bookErr').textContent = err.message;
@@ -827,19 +829,19 @@ function openBooking(r) {
   });
 }
 
-function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null) {
+function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='') {
   const payBtnHtml = `<button class="btn btn-primary" id="goManage">Kelola reservasi</button>`;
   openModal(`
     <div class="success">
       <div class="check">${ICON.check}</div>
       <h2>Reservasi kamar tercatat</h2>
-      <p>Simpan kode booking dan kode akses untuk membuka reservasi. Tidak ada pembayaran sungguhan.</p>
+      <p>Simpan kode booking. Gunakan kode ini dan email pemesanan untuk membuka reservasi.</p>
       <p class="hint" role="status" id="bookingEmailStatus">${res.emailStatus==='accepted'?'Email konfirmasi telah diterima layanan pengiriman. Periksa kotak masuk atau spam.':res.emailStatus==='failed'?'Reservasi tetap berhasil, tetapi email belum dapat dikirim. Simpan kode di bawah.':res.emailStatus==='not_configured'?'Pengiriman email belum aktif. Simpan kode di bawah.':'Status email belum dapat dikonfirmasi. Simpan kode di bawah.'}</p>
       <div class="code-box"><b>${esc(res.bookingId)}</b><button class="copy" id="copyCode">Salin</button></div>
-      <div class="hint" style="margin:12px 0">Kode akses privat — jangan bagikan kepada orang lain.</div>
-      <div class="code-box" style="overflow-wrap:anywhere"><small>${esc(res.accessToken || 'Tidak tersedia untuk booking partner')}</small><button class="copy" id="copyAccessCode">Salin kode akses</button></div>
+      <p class="hint">Jaga kerahasiaan kode booking Anda.</p>
       <div class="summary">
         <div><span>Tamu</span><b>${esc(name)}</b></div>
+        <div><span>Email</span><b style="overflow-wrap:anywhere">${esc(email)}</b></div>
         <div><span>Kamar</span><b>${esc(r.roomType)} · ${esc(r.hotelName)}</b></div>
         <div><span>Menginap</span><b>${fmtDate(stay.checkIn)} – ${fmtDate(stay.checkOut)}</b></div>
         <div><span>Rencana pembayaran</span><b>${esc(PAYMENT_METHOD_LABEL[res.paymentMethod] || "Belum ditentukan")}</b></div>
@@ -859,38 +861,39 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
       </div>
     </div>`, true);
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
-  $('#copyAccessCode').onclick = () => navigator.clipboard?.writeText(res.accessToken || '').then(() => toast('Kode akses privat disalin'));
-  $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, name, true); };
-  mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,res.accessToken,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]});
+  $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, email, true); };
+  mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]});
 }
 
 // ---------- Manage booking ----------
 function renderRecent() {
-  const list = store.get();
-  $('#recentBookings').innerHTML = list.length
-    ? 'Booking Anda di perangkat ini: ' + list.map((b) => `<button data-id="${esc(b.id)}" data-name="${esc(b.name)}">${esc(b.id)}</button>`).join('')
+  const list=store.get();
+  $('#recentBookings').innerHTML=list.length
+    ? 'Booking Anda di perangkat ini: '+list.map(b=>`<button data-id="${esc(b.id)}">${esc(b.id)}</button>`).join('')
     : '';
 }
-$('#recentBookings').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (b) lookup(b.dataset.id, b.dataset.name, false);
+$('#recentBookings').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  $('#lookupId').value=b.dataset.id;$('#lookupResult').replaceChildren();$('#lookupEmail').focus();
 });
-$('#lookupForm').addEventListener('submit', (e) => {
-  e.preventDefault(); lookup($('#lookupId').value.trim().toUpperCase(), $('#lookupName').value.trim(), false);
+$('#lookupForm').addEventListener('submit',e=>{
+  e.preventDefault();lookup($('#lookupId').value.trim().toUpperCase(),$('#lookupEmail').value.trim(),false);
 });
-
-async function lookup(id, name, scroll) {
-  const token=bookingToken(id);
-  $('#lookupId').value = id; $('#lookupName').value = name;
-  $('#lookupToken').value = token;
-  const out = $('#lookupResult');
+let lookupSequence=0;
+async function lookup(id,email,scroll) {
+  const sequence=++lookupSequence;
+  $('#lookupId').value=id;$('#lookupEmail').value=email;
+  const out=$('#lookupResult');out.textContent='Memeriksa reservasi…';
   try {
-    const b = await api(`/hotel-bookings/${encodeURIComponent(id)}`, { headers: bookingHeaders(id) });
-    out.innerHTML = bookingCard(b);
-    bindBookingActions(b);
-  } catch (e) {
-    out.innerHTML = `<div class="err-box">Booking tidak ditemukan atau kode akses privat tidak valid. Periksa kembali kode booking dan kode akses.</div>`;
+    const b=await api('/hotel-bookings/'+encodeURIComponent(id),{headers:bookingHeaders(email)});
+    if(sequence!==lookupSequence)return;
+    out.innerHTML=bookingCard(b);
+    bindBookingActions(b,email);
+  } catch(e) {
+    if(sequence!==lookupSequence)return;
+    out.innerHTML='<div class="err-box">'+esc(e.code==='RATE_LIMIT'?e.message:'Kode booking atau email tidak sesuai. Jika reservasi lama belum memiliki email, hubungi staf.')+'</div>';
   }
-  if (scroll) $('#manage').scrollIntoView({ behavior: 'smooth' });
+  if(scroll)$('#manage').scrollIntoView({behavior:'smooth'});
 }
 
 function statusBadges(b) {
@@ -945,14 +948,14 @@ function bookingCard(b) {
     </div>`;
 }
 
-function bindBookingActions(b) {
+function bindBookingActions(b,email) {
   const cancel = $('#actCancel');
-  if (cancel) cancel.onclick = () => openCancel(b);
+  if (cancel) cancel.onclick = () => openCancel(b,email);
   const root=$('#lookupResult .partner-interests');
-  if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,bookingToken(b.bookingId));
+  if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,email);
 }
 
-function openCancel(b) {
+function openCancel(b,email) {
   const c = b.cancellation, paid = b.payment.paidAmount > 0;
   openModal(`
     <div class="dialog">
@@ -974,10 +977,10 @@ function openCancel(b) {
   $('#cancelGo').onclick = async () => {
     const btn = $('#cancelGo'); btn.disabled = true; btn.textContent = 'Memproses…';
     try {
-      const res = await api(`/hotel-bookings/${b.bookingId}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json', ...bookingHeaders(b.bookingId) }, body: JSON.stringify({ reason: $('#cancelReason').value }) });
+      const res = await api(`/hotel-bookings/${b.bookingId}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json', ...bookingHeaders(email) }, body: JSON.stringify({ reason: $('#cancelReason').value }) });
       closeModal();
       toast('Pencatatan reservasi dibatalkan');
-      lookup(b.bookingId, b.guestName, false); loadRooms();
+      lookup(b.bookingId, email, false); loadRooms();
     } catch (e) { $('#cancelErr').textContent = e.message; btn.disabled = false; btn.textContent = 'Coba lagi'; }
   };
 }
