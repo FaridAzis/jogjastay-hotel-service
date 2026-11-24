@@ -61,13 +61,15 @@ async function createBooking(req,env,ctx,partner,body,sourceOverride){
   const guests=natural(body.guests??1,'guests',1,30);
   const email=t(body.guestEmail,255);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail(400,'VALIDATION_ERROR','Email tidak valid');
   const phone=t(body.guestPhone,50),notes=t(body.notes,500);
+  const paymentMethod=body.paymentMethod??'';
+  if(paymentMethod!==''&&!METHODS.includes(paymentMethod))fail(400,'VALIDATION_ERROR','Metode pembayaran tidak dikenal');
   const room=await getRoom(db,roomId);if(room.hotel_id!==hotelId)fail(400,'VALIDATION_ERROR','Kamar tidak cocok dengan hotel');if(guests>room.capacity)fail(400,'OVER_CAPACITY',`Kapasitas kamar maksimal ${room.capacity} orang`);
   const source=sourceOverride||(partner?.name||'website'),id='HB-'+rnd(8).toUpperCase(),accessToken=source==='website'?rnd(32):null;
-  const result={bookingId:id,status:'confirmed',totalPrice:n*room.price_per_night,...(accessToken?{accessToken}:{})};
+  const result={bookingId:id,status:'confirmed',totalPrice:n*room.price_per_night,...(paymentMethod?{paymentMethod,paymentState:'unpaid'}:{}),...(accessToken?{accessToken}:{})};
   // INSERT...SELECT menjadikan pemeriksaan kapasitas + insert satu operasi SQL atomik.
-  const insert=`INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,guests,check_in_date,check_out_date,total_price,status,source,notes,access_token_hash)
-  SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed',?,?,? FROM rooms r WHERE r.id=? AND r.hotel_id=? AND r.capacity>=? AND r.total_units>(SELECT COUNT(*) FROM bookings b WHERE b.room_id=r.id AND b.status IN ('confirmed','checked_in') AND b.check_in_date<? AND b.check_out_date>?)`;
-  const args=[id,hotelId,roomId,guestName,email,phone,guests,body.checkIn,body.checkOut,result.totalPrice,source,notes,accessToken?await hash(accessToken):null,roomId,hotelId,guests,body.checkOut,body.checkIn];
+  const insert=`INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,guests,check_in_date,check_out_date,total_price,status,source,notes,access_token_hash,payment_method)
+  SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed',?,?,?,? FROM rooms r WHERE r.id=? AND r.hotel_id=? AND r.capacity>=? AND r.total_units>(SELECT COUNT(*) FROM bookings b WHERE b.room_id=r.id AND b.status IN ('confirmed','checked_in') AND b.check_in_date<? AND b.check_out_date>?)`;
+  const args=[id,hotelId,roomId,guestName,email,phone,guests,body.checkIn,body.checkOut,result.totalPrice,source,notes,accessToken?await hash(accessToken):null,paymentMethod,roomId,hotelId,guests,body.checkOut,body.checkIn];
   const idem=t(req.headers.get('idempotency-key'),128),scope=partner?.name||'website';
   if(req.headers.get('idempotency-key')?.length>128)fail(400,'VALIDATION_ERROR','Idempotency-Key terlalu panjang');
   let idKey=null,bodyHash=null;
