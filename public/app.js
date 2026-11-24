@@ -80,8 +80,10 @@ const store = {
 };
 
 function bookingToken(id) {
-  const saved = store.get().find((b) => b.id === id)?.token;
-  return saved || $('#lookupToken')?.value.trim() || '';
+  const currentId=$('#lookupId')?.value.trim().toUpperCase();
+  const entered=currentId===id ? $('#lookupToken')?.value.trim() : '';
+  const saved=store.get().find(b=>b.id===id)?.token;
+  return entered || saved || '';
 }
 const bookingHeaders = (id) => ({ 'X-Booking-Token': bookingToken(id) });
 
@@ -98,8 +100,14 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.h
 
 // ---------- Nav ----------
 window.addEventListener('scroll', () => $('#nav').classList.toggle('scrolled', scrollY > 10), { passive: true });
-$('#navToggle').addEventListener('click', () => $('#navLinks').classList.toggle('open'));
-$$('#navLinks a').forEach((a) => a.addEventListener('click', () => $('#navLinks').classList.remove('open')));
+$('#navToggle').addEventListener('click', () => {
+  const open=$('#navLinks').classList.toggle('open');
+  $('#navToggle').setAttribute('aria-expanded',String(open));
+});
+$$('#navLinks a').forEach(a=>a.addEventListener('click',()=>{
+  $('#navLinks').classList.remove('open');
+  $('#navToggle').setAttribute('aria-expanded','false');
+}));
 
 // ---------- Hotels ----------
 async function loadHotels() {
@@ -508,7 +516,10 @@ function syncDates() {
 $('#checkIn').addEventListener('change', syncDates);
 $('#searchForm').addEventListener('submit', (e) => {
   e.preventDefault();
-  state.checkIn = $('#checkIn').value; state.checkOut = $('#checkOut').value; state.guests = +$('#guestCount').value;
+  const checkIn=$('#checkIn').value, checkOut=$('#checkOut').value;
+  const nights=isRealDay(checkIn)&&isRealDay(checkOut) ? (Date.parse(checkOut+'T00:00:00Z')-Date.parse(checkIn+'T00:00:00Z'))/86400000 : 0;
+  if(nights<1||nights>30||checkIn<isoOffset(0)){toast('Pilih tanggal menginap antara 1 dan 30 malam.',false);return;}
+  state.checkIn = checkIn; state.checkOut = checkOut; state.guests = +$('#guestCount').value;
   loadRooms().then(() => $('#rooms').scrollIntoView({ behavior: 'smooth' }));
 });
 
@@ -716,12 +727,12 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
       </div>` : ''}
       ${transHandoffUrl(stay.checkIn,stay.checkOut) ? `<section class="booking-trans-offer" aria-label="Rental kendaraan">
         <h3>Butuh kendaraan?</h3>
-        <p>Cari mobil dengan tanggal sewa sesuai periode menginap. Pesan dan bayar rental di JogjaTrans.</p>
+        <p>Tanggal menginap menjadi saran periode sewa. Lanjutkan pemesanan di JogjaTrans.</p>
         <a class="btn btn-light" data-trans-open href="${esc(transHandoffUrl(stay.checkIn,stay.checkOut))}" target="_blank" rel="noopener noreferrer">Cari kendaraan di JogjaTrans ↗</a>
       </section>` : ''}
       <section class="booking-wisata-offer" aria-label="Rekomendasi wisata setelah memesan kamar">
         <span class="kicker">Wisata pilihan</span>
-        <h3>Wisata di sekitar wilayah hotel</h3>
+        <h3>Wisata di wilayah hotel</h3>
         <p>Destinasi di kabupaten atau kota yang sama. Pesan tiket di Wisata Jogja.</p>
         <div id="postBookingWisataList" class="booking-wisata-list" aria-live="polite">
           <p>Memuat pilihan wisata…</p>
@@ -789,8 +800,9 @@ $('#lookupForm').addEventListener('submit', (e) => {
 });
 
 async function lookup(id, name, scroll) {
+  const token=bookingToken(id);
   $('#lookupId').value = id; $('#lookupName').value = name;
-  $('#lookupToken').value = bookingToken(id);
+  $('#lookupToken').value = token;
   const out = $('#lookupResult');
   try {
     const b = await api(`/hotel-bookings/${encodeURIComponent(id)}`, { headers: bookingHeaders(id) });
