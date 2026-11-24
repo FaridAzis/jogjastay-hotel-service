@@ -28,7 +28,7 @@ jobs:
         run: node test/deep-link-browser-smoke.mjs
       - name: Verify outbound links to Wisata and JogjaTrans
         run: node test/outbound-links-browser-smoke.mjs
-      - name: Upload browser failure screenshot
+      - name: Upload browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -77,3 +77,14 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Verify actual live hotel and stay dates
         run: node test/deep-link-live-smoke.mjs
+      - name: Verify actual partner navigation and rental dates
+        run: node test/outbound-links-live-smoke.mjs
+      - name: Upload live navigation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotel-live-handoff-evidence
+          path: |
+            hotel-live-wisata.png
+            hotel-live-transport.png
+          if-no-files-found: ignore
