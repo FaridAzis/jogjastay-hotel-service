@@ -1,24 +1,20 @@
 # JogjaStay
 
-Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikembangkan oleh tim Hotel Service untuk mata kuliah **Interoperabilitas Lanjut — Itinerary Yogyakarta**, Magister Teknologi Informasi, Universitas Gadjah Mada.
+Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta, dikembangkan untuk proyek kelompok mata kuliah **Interoperabilitas Lanjut — Itinerary Yogyakarta**, Magister Teknologi Informasi, Universitas Gadjah Mada.
 
-**Aplikasi:** [JogjaStay](https://jogjastay-hotel-service.jogjawisata.workers.dev) · [Health](https://jogjastay-hotel-service.jogjawisata.workers.dev/health) · [Dokumentasi API](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/docs)
-
-[![Verify JogjaStay](https://github.com/FaridAzis/jogjastay-hotel-service/actions/workflows/hotel-deep-links.yml/badge.svg)](https://github.com/FaridAzis/jogjastay-hotel-service/actions/workflows/hotel-deep-links.yml)
+**Akses aplikasi:** [JogjaStay](https://jogjastay-hotel-service.jogjawisata.workers.dev) · [Health](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/v1/health) · [CRS](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/v1/semantic) · [OpenAPI](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/openapi.json)
 
 ## Fitur
 
-- Katalog 50 penginapan di lima wilayah DIY dan 101 tipe kamar berdasarkan data awal proyek.
-- Pencarian berdasarkan tanggal menginap, jumlah tamu, wilayah, tipe kamar, dan harga.
-- Reservasi kamar dengan pengecekan kapasitas dan stok; pengelolaan reservasi website menggunakan kode booking dan email pemesanan.
-- Rekomendasi wisata berdasarkan wilayah hotel dan pengecekan harga serta kuota tiket melalui API Wisata Jogja.
-- Layanan tambahan: pilih satu kendaraan (mobil/motor, dengan sopir bila tersedia) dan maksimal tiga destinasi wisata. Katalog diambil dari penyedia; pilihan tersimpan dapat dibuka kembali di Cek Reservasi.
-- Tautan langsung ke reservasi kendaraan pilihan beserta tanggal dan jenis layanan, serta detail destinasi wisata.
-- Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
-- Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
-- Pilihan metode pembayaran tunai, transfer, atau QRIS saat reservasi; metode pilihan disimpan tanpa mengubah status pembayaran menjadi lunas.
-- Konfirmasi email transaksional otomatis setelah reservasi website tersimpan, menggunakan Brevo apabila kredensial pengiriman telah dikonfigurasi. Staf juga dapat membuka draf email sebagai komunikasi tambahan. Email konfirmasi memuat kode booking.
-- REST API untuk konsumen Itinerary dengan autentikasi Bearer dan dukungan idempotensi.
+- Katalog awal 50 penginapan dan 101 tipe kamar di lima wilayah DIY, dengan filter wilayah, tipe kamar, harga, tanggal menginap, dan jumlah tamu.
+- Reservasi kamar berdasarkan periode menginap, kapasitas, dan stok kamar yang tersedia.
+- Cek Reservasi dengan kode booking dan email pemesanan, termasuk pembatalan sesuai kebijakan.
+- Pilihan tunai, transfer, atau QRIS saat reservasi. Pemilihan metode tidak otomatis melunasi pembayaran.
+- Dashboard Staf untuk mengelola hotel, kamar, reservasi, check-in/check-out, pencatatan pembayaran, dan klien API.
+- Pilihan satu kendaraan (mobil atau motor) dan maksimal tiga destinasi wisata melalui katalog mitra; rekomendasi wisata mengikuti wilayah hotel.
+- Pengecekan harga serta kuota tiket wisata dan estimasi biaya serta stok kendaraan.
+- Tautan langsung ke kendaraan atau destinasi yang dipilih, termasuk dari halaman Cek Reservasi.
+- Penerimaan tautan JogjaTrans dengan ID hotel dan tanggal menginap.
 
 ## Arsitektur
 
@@ -26,70 +22,71 @@ Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikemb
 | --- | --- |
 | Antarmuka | HTML, CSS, JavaScript |
 | Backend | JavaScript (ES modules), Cloudflare Workers |
-| Database | Cloudflare D1 (SQLite) |
-| Pertukaran data | REST/JSON, ontologi Hotel–Wisata v1.0.0, CRS v0.1.1 |
-| Dokumentasi | OpenAPI dan Swagger UI |
-| Pengujian | Node.js test runner dan Playwright Chromium |
-| Deployment | Wrangler dan GitHub Actions |
+| Penyimpanan | Cloudflare D1 (SQLite) |
+| Hosting | Cloudflare Workers |
+| CI/CD | GitHub Actions, Wrangler |
+| Pertukaran data | REST/JSON, CRS v0.1.1, ontologi Hotel–Wisata v1.0.0 |
 
 ```mermaid
 flowchart LR
-    U[Pengunjung] --> H[JogjaStay]
-    S[Staf] --> H
-    H --> D[(D1 Hotel)]
-    H -->|GET katalog dan kuota| W[Wisata Jogja]
-    H -.->|Tautan konteks| W
-    H -.->|Tautan tanggal| T[JogjaTrans]
-    T -.->|ID hotel dan tanggal| H
-    I[Itinerary] -->|API partner| H
+    U[Pengguna] --> JS[JogjaStay]
+    S[Staf] --> JS
+    JS --> D[(D1 JogjaStay)]
+    JS -->|GET katalog rental via Service Binding| T[JogjaTrans]
+    JS -->|GET katalog dan kuota| W[Wisata Jogja]
+    U -->|Pesan kendaraan| T
+    U -->|Pesan tiket| W
+    I[Itinerary] -->|API partner hotel| JS
+    I --> T
+    I --> W
 ```
 
-**Koreografi:** layanan hotel, wisata, dan rental tetap mandiri. JogjaStay mengambil rekomendasi melalui API Wisata dan meneruskan konteks publik ke aplikasi mitra. Membuka tautan tidak membuat reservasi di aplikasi tujuan. Pilihan rental dan wisata hanya rencana yang disimpan terpisah. Pengguna memilih sebelum atau sesudah reservasi kamar lalu menekan Simpan pilihan. Harga kamar tidak berubah; harga dan stok mitra dihitung ulang oleh penyedia. Tidak ada bundling atau transaksi lintas penyedia.
+JogjaStay, [JogjaTrans](https://jogjatrans-service.jogjawisata.workers.dev), dan [Wisata Jogja](https://wisata-jogja-ten.vercel.app) memiliki proses bisnis serta basis data masing-masing. Katalog mitra dibaca melalui API. Koneksi Hotel ke Transport menggunakan HTTP Service Binding `TRANSPORT_SERVICE` pada Cloudflare; koneksi sebaliknya menggunakan `HOTEL_SERVICE` pada JogjaTrans.
 
-**Orkestrasi:** Itinerary mengelola alur perjalanan lintas layanan sebagai aplikasi tersendiri. JogjaStay menyediakan kontrak reservasi partner, tetapi tidak menjalankan transaksi gabungan milik Itinerary.
+**Koreografi:** sebelum atau sesudah memesan kamar, pelanggan dapat memilih layanan tambahan. Setelah kamar tercatat, satu kendaraan dan maksimal tiga destinasi dapat disimpan serta dibuka kembali melalui Cek Reservasi. Tautan membawa ID layanan dan konteks tanggal ke penyedia. Pilihan tersebut tidak membuat reservasi atau pembayaran di aplikasi mitra.
 
-**Semantik:** label Hotel `Sleman` sepadan dengan kode Wisata `kabupaten-sleman` melalui konsep `diy:kabupaten-sleman`. Kelima wilayah dipetakan tanpa mengubah database sumber. Ontologi Hotel–Wisata v1.0.0 tetap dipertahankan; fixture CRS v0.1.1 digunakan untuk menguji kesesuaian wilayah dan status. Rekomendasi berdasarkan wilayah administratif, bukan jarak geografis.
+**Orkestrasi:** Itinerary merupakan aplikasi tersendiri untuk koordinasi perjalanan lintas penyedia. JogjaStay menyediakan katalog publik serta API reservasi partner dengan autentikasi Bearer dan dukungan idempotensi.
+
+**Semantik:** CRS v0.1.1 menyelaraskan konsep lintas layanan. Ontologi Hotel–Wisata v1.0.0 tetap dipertahankan; misalnya, label `Sleman` dan slug `kabupaten-sleman` dipetakan ke konsep `diy:kabupaten-sleman`. Rekomendasi wilayah bukan perhitungan jarak geografis.
 
 ## API
 
 | Metode | Endpoint | Kegunaan |
 | --- | --- | --- |
-| GET | `/health` | Status layanan |
+| GET | `/api/v1/health` | Pemeriksaan layanan |
+| GET | `/api/v1/semantic` | Kamus CRS v0.1.1 |
+| GET | `/api/v1/semantic/regions` | Ontologi lokal Hotel–Wisata |
 | GET | `/api/v1/regions` | Wilayah DIY |
-| GET | `/api/v1/hotels` | Katalog hotel |
-| GET | `/api/v1/hotels/{id}` | Hotel dan kamar |
+| GET | `/api/v1/hotels` | Katalog hotel; filter `city` atau `region` |
+| GET | `/api/v1/hotels/{id}` | Detail hotel dan kamar |
 | GET | `/api/v1/rooms` | Katalog dan ketersediaan kamar |
 | GET | `/api/v1/hotels/{id}/availability` | Ketersediaan berdasarkan tanggal |
+| POST | `/api/v1/hotel-bookings` | Reservasi kamar |
+| GET/DELETE | `/api/v1/hotel-bookings/{id}` | Detail dan pembatalan reservasi dengan autentikasi |
+| POST | `/api/v1/hotel-bookings/{id}/pay` | Pencatatan pembayaran |
+| GET/POST | `/api/v1/hotel-bookings/{id}/interests` | Baca/simpan pilihan rental dan wisata |
+| GET | `/api/v1/integrations/rentals` | Katalog JogjaTrans sesuai tanggal dan jenis layanan |
 | GET | `/api/v1/hotels/{id}/recommendations` | Rekomendasi Wisata Jogja |
-| GET | `/api/v1/integrations/rentals` | Katalog JogjaTrans berdasarkan tanggal, jenis kendaraan dan sopir |
-| GET/POST | `/api/v1/hotel-bookings/{id}/interests` | Baca/simpan pilihan opsional dengan X-Booking-Email |
 | GET | `/api/v1/wisata/destinations/{id}/availability` | Harga dan kuota tiket |
-| GET | `/api/v1/semantic` | CRS bersama v0.1.1 (kontrak lintas empat layanan) |
-| GET | `/api/v1/semantic/regions` | Ontologi lokal Hotel–Wisata |
-| GET | `/api/v1/health` | Alias health untuk integrasi |
-| POST | `/api/v1/hotel-bookings` | Buat reservasi |
-| GET/DELETE | `/api/v1/hotel-bookings/{id}` | Detail atau pembatalan dengan autentikasi |
-| POST | `/api/v1/hotel-bookings/{id}/pay` | Pencatatan pembayaran internal |
-| GET | `/api/v1/partner/me` | Validasi identitas partner |
+| GET | `/api/v1/partner/me` | Identitas partner |
 | GET | `/api/v1/partner/bookings` | Reservasi milik partner |
-| GET/POST | `/api/v1/admin/*` | Operasional staf sesuai hak akses |
+| GET/POST/PATCH/DELETE | `/api/v1/admin/*` | Operasional staf sesuai hak akses |
 
-Spesifikasi: [OpenAPI](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/openapi.json).
+Spesifikasi endpoint: [OpenAPI JSON](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/openapi.json) · [Dokumentasi API](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/docs). Kontrak konsumen Itinerary: [RENCANA_INTEGRASI.md](RENCANA_INTEGRASI.md).
 
-### Akses Itinerary
-
-Backend menyediakan klien awal bernama `Itinerary Yogyakarta`. Administrator perlu memeriksa status klien melalui Dashboard Staf → Klien API. Gunakan token yang sudah diterbitkan selama masih valid. Jika token hilang, rotasi hanya setelah berkoordinasi dengan tim karena token lama berhenti berlaku. Simpan token sebagai secret Worker `HOTEL_PARTNER_TOKEN` pada Itinerary, bukan dalam frontend, repository, atau laporan. Uji `GET /api/v1/partner/me` dengan header `Authorization: Bearer ...` sebelum pengujian reservasi. Jangan mengirimkan token lewat chat.
+Cek Reservasi website menggunakan kode booking dan header `X-Booking-Email`; akses partner tetap menggunakan Bearer token. Rincian autentikasi serta konfigurasi layanan ada pada [panduan deployment dan integrasi](DEPLOY_INTEGRASI_VERCEL.md).
 
 ## Struktur repository
 
 ```text
-public/    Antarmuka pengunjung, dashboard, dan dokumentasi API
-src/       Worker, logika bisnis, serta adapter semantik
-db/        Skema dan data awal D1
-ontology/  Kosakata lokal, RDF/SKOS, fixture CRS
-test/      Tes API, logika, semantik, dan browser
-tools/     Pemeriksaan interoperabilitas
-.github/   Workflow pengujian dan deployment
+public/              Antarmuka, dashboard staf, dokumentasi API
+src/                 Worker, logika bisnis, adapter semantik, email
+db/                  Skema, seed lokal, migrasi D1
+ontology/            Ontologi lokal, RDF/SKOS, kamus dan fixture CRS
+test/                Tes API, logika, semantik, browser, smoke live
+tools/               Utilitas pemeriksaan interoperabilitas
+.github/workflows/   Pengujian dan deployment
+wrangler.jsonc       Konfigurasi Worker dan binding
 ```
 
 ## Pengembangan dan deployment
@@ -99,44 +96,26 @@ Prasyarat: Node.js 22+.
 ```bash
 npm ci
 npm run check
+npx wrangler d1 execute jogjastay-db --local --file=db/schema.sql
+npx wrangler d1 execute jogjastay-db --local --file=db/seed.sql
 npm run dev
 ```
 
-Worker lokal memakai D1 lokal yang terpisah. Untuk menyiapkan data lokal pertama kali:
+Jalankan skema dan seed hanya ketika menyiapkan database lokal baru. Database produksi yang sudah ada tidak boleh di-reset atau diisi ulang.
+
+Deployment dapat dilakukan melalui workflow `hotel-deep-links.yml` pada branch `main` setelah secret `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID` tersedia. Bila belum dikonfigurasi, gunakan Wrangler dengan akun Cloudflare pemilik Worker. Untuk pembaruan kode pada database yang sudah dimigrasikan:
 
 ```bash
-npx wrangler d1 execute jogjastay-db --local --file=db/schema.sql
-npx wrangler d1 execute jogjastay-db --local --file=db/seed.sql
-```
-
-Jangan menerapkan seed ke database produksi saat memperbarui aplikasi.
-
-Deployment kode produksi:
-
-```bash
-npx wrangler d1 execute jogjastay-db --remote --file=db/migrations/001_partner_interests.sql
 npx wrangler deploy --config wrangler.jsonc --keep-vars
 ```
 
-GitHub Actions dapat melakukan deploy otomatis pada `main` jika repository memiliki `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID`. Jika belum tersedia, deploy manual dengan akun Cloudflare pemilik Worker. Database dan konfigurasi yang sudah digunakan tetap dipertahankan. Migrasi 001 hanya membuat tabel pilihan tambahan jika belum ada; jangan jalankan schema atau seed ulang di produksi.
-
-### Aktivasi email konfirmasi
-
-Gunakan akun Brevo yang dikelola tim dan tambahkan alamat pengirim yang sudah diverifikasi. Ikuti persyaratan autentikasi domain penyedia jika diperlukan. Simpan API key dan alamat pengirim sebagai secret pada Worker yang sudah ada, bukan di repository.
-
-```bash
-npx wrangler secret put BREVO_API_KEY
-npx wrangler secret put BOOKING_EMAIL_FROM
-```
-
-Masukkan nilai hanya saat Terminal meminta input. Tidak perlu mengubah database atau melakukan seed ulang. Referensi: [API email transaksional Brevo](https://developers.brevo.com/docs/send-a-transactional-email).
-
-Setelah kode terbaru ter-deploy dan kedua secret tersedia, uji satu reservasi dengan data pengujian dan alamat email milik tim. Periksa status di halaman konfirmasi dan kotak masuk/spam. Tes otomatis menggunakan penyedia tiruan dan tidak mengirim email sungguhan. Pengiriman email hanya dipicu setelah booking website baru berhasil disimpan; retry dengan idempotency key yang sama tidak mengirim ulang. Reservasi partner tetap menggunakan kontrak yang ada.
+Migrasi 001 untuk tabel pilihan layanan tambahan sudah diterapkan di produksi. Langkah untuk lingkungan lama yang belum memiliki tabel tersebut tersedia dalam [panduan deployment](DEPLOY_INTEGRASI_VERCEL.md). Perubahan dokumentasi saja tidak memerlukan deployment. Jangan menyimpan kredensial dalam repository.
 
 ## Validasi
 
 ```bash
 npm run check
+npm run check:interop
 npm install --no-save --no-audit --no-fund playwright
 npx playwright install chromium
 node test/deep-link-browser-smoke.mjs
@@ -145,32 +124,25 @@ node test/deep-link-live-smoke.mjs
 node test/outbound-links-live-smoke.mjs
 ```
 
-Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, membuka tautan mitra, dan mencegat operasi tulis: **tidak menciptakan reservasi atau pembayaran produksi**. Hasil Actions dan tangkapan layar dapat digunakan untuk bukti laporan; pengujian langsung di browser pengguna dan verifikasi token Itinerary tetap dicatat terpisah.
+Tes browser lokal menggunakan server tiruan; tes live membaca katalog aktual dan membuka halaman penyedia. Operasi tulis dalam smoke test produksi dicegat agar tidak membuat pesanan maupun pembayaran sungguhan.
 
-## Batasan
+Validasi versi aplikasi `dc25d7f` mencatat **45/45 tes otomatis lulus**, pengujian browser lokal lulus, deployment manual berhasil, serta smoke test navigasi produksi lulus pada 24 November 2026. Rincian dan tautan bukti tersedia di [HASIL_QA.md](HASIL_QA.md).
 
-- Katalog, harga, dan reservasi merupakan data proyek akademik, bukan inventaris resmi penginapan. Pembayaran dan refund hanya pencatatan sistem; jangan transfer uang atau memasukkan data pembayaran sungguhan.
-- Rekomendasi wisata berdasarkan kabupaten/kota, bukan jarak.
-- Pemesanan tiket melalui backend Hotel tetap dikunci sampai kontrak partner Wisata memenuhi persyaratan. Gunakan tautan ke aplikasi Wisata untuk melanjutkan.
-- Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; rental mencakup hari checkout jika masih dalam batas 30 hari, selain itu berakhir sehari sebelum checkout. Pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
-- Konfirmasi email membutuhkan pengirim terverifikasi dan kredensial Brevo. Status `accepted` berarti permintaan diterima penyedia, bukan jaminan email sudah masuk kotak masuk. Gangguan email tidak membatalkan reservasi. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
+## Batasan implementasi
 
-## Dokumentasi pendukung
+- Data hotel, kamar, tarif, stok, dan reservasi merupakan data prototipe akademik, bukan inventaris penginapan komersial.
+- Pembayaran dan refund merupakan pencatatan sistem; tidak ada payment gateway atau transfer uang yang diproses oleh aplikasi.
+- Pilihan rental dan wisata bukan reservasi mitra. Harga akhir, stok, kuota, pemesanan, dan pembayaran ditangani masing-masing penyedia.
+- Tanggal kunjungan dan sewa merupakan saran berdasarkan masa menginap. Rental mencakup hari checkout jika masih dalam batas 30 hari. Pengisian tanggal wisata bergantung pada aplikasi penerima.
+- Cek Reservasi dengan kode booking dan email bukan verifikasi kepemilikan email atau OTP. Gunakan data uji dan jaga kerahasiaan kode booking.
+- Email konfirmasi melalui Brevo tersedia dalam kode tetapi belum diaktifkan pada deployment saat ini. Kegagalan pengiriman tidak membatalkan reservasi.
+- CRS v0.1.1 dipertahankan demi kompatibilitas. Konfirmasi token partner dan pengujian orkestrasi Itinerary tetap merupakan tanggung jawab integrasi tim.
 
+## Dokumentasi
+
+- [Kontrak API Itinerary](RENCANA_INTEGRASI.md)
 - [Pemetaan semantik Hotel–Wisata dan CRS](SEMANTIK_HOTEL_WISATA.md)
-- [Fixture CRS v0.1.1](ontology/crs-v0.1.1-fixture.json)
-- [Bukti dan checklist pengumpulan](HASIL_QA.md)
+- [Panduan deployment dan integrasi](DEPLOY_INTEGRASI_VERCEL.md)
+- [Hasil pengujian dan checklist finalisasi](HASIL_QA.md)
 
 Proyek akademik, 2026.
-
-### Konfigurasi Wisata → Stay
-
-Pada Vercel milik tim Wisata, set `HOTEL_API_URL=https://jogjastay-hotel-service.jogjawisata.workers.dev` dan `HOTEL_SEARCH_PATH=/api/v1/hotels`, lalu redeploy. Katalog hotel tidak membutuhkan token; `HOTEL_API_KEY` boleh kosong. Parameter `region=kabupaten-sleman` dan `city=Sleman` diterima sebagai padanan. CRS bersama tersedia melalui `/api/v1/semantic`, sedangkan `/api/v1/semantic/regions` tetap menyajikan ontologi lokal. Status HTTP 503 dari proxy Wisata sebelum konfigurasi tidak membuktikan layanan Hotel gagal.
-
-### Koneksi Hotel → Transport dalam Cloudflare
-
-Worker JogjaStay menggunakan HTTP Service Binding `TRANSPORT_SERVICE` ke Worker `jogjatrans-service` untuk katalog rental. Ini selaras dengan binding `HOTEL_SERVICE` pada JogjaTrans. Kontrak HTTP/JSON, alamat tautan pengguna, dan CRS tetap sama; tidak ada perubahan pada JogjaTrans. Pada pengujian lokal tanpa binding, adapter menggunakan fetch yang dapat ditirukan. Kegagalan katalog mitra tetap menghasilkan 502 tanpa memengaruhi reservasi kamar. Deploy hanya perlu memperbarui Worker Hotel; migrasi 001 yang sudah diterapkan tidak perlu diulang.
-
-### Cek Reservasi dengan email
-
-Frontend mengirim `lookupMode: "email"` dan email wajib saat membuat reservasi; respons booking baru tidak mengandung accessToken. Cek Reservasi memakai kode booking acak dan header `X-Booking-Email` (email di-encode dengan encodeURIComponent, bukan query string). Percobaan email salah dibatasi; kode booking wajib dirahasiakan. Reservasi website lama yang memiliki email tetap bisa diakses; reservasi lama tanpa email perlu bantuan staf. Token lama tetap kompatibel pada API, dan Bearer partner Itinerary tidak berubah. Mekanisme ini bukan verifikasi kepemilikan email/OTP dan hanya digunakan untuk prototipe akademik.

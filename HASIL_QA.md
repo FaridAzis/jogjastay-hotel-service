@@ -1,81 +1,83 @@
-# Catatan Pengujian JogjaStay
+# Hasil Pengujian JogjaStay
 
-**Pembaruan: 19 November 2026**
+**Pembaruan:** 24 November 2026  
+**Versi aplikasi yang diuji:** [`dc25d7f`](https://github.com/FaridAzis/jogjastay-hotel-service/commit/dc25d7f7e84da69e3249ae55079178baac3292d2)  
+**Deployment produksi:** `7c54e57e-e573-46b6-b1f2-0ca7c4e43efb`
 
-Dokumen ini mencatat apa yang sudah diuji dan apa yang masih perlu dicek. Pengujian otomatis, pengujian API antar-layanan, dan pengujian tampilan browser dibedakan agar hasilnya tidak tertukar.
+## Ringkasan hasil
 
-## Pengujian otomatis
+| Pemeriksaan | Hasil | Bukti |
+| --- | --- | --- |
+| Tes API, logika, dan semantik | 45 lulus, 0 gagal | [GitHub Actions PR #7](https://github.com/FaridAzis/jogjastay-hotel-service/actions/runs/45345158352) |
+| Browser lokal: tautan masuk dan keluar | Lulus | Job `verify` pada run yang sama |
+| Deployment Cloudflare | Berhasil | Log Wrangler 24 November 2026, Version ID di atas |
+| Browser produksi: tautan masuk | Lulus pada versi sebelumnya | Log `test/deep-link-live-smoke.mjs` |
+| Browser produksi: Wisata dan rental kendaraan pilihan | Lulus pada `dc25d7f` | Log `test/outbound-links-live-smoke.mjs` |
+| Pengambilan CRS | v0.1.1 terverifikasi pada deployment sebelumnya | GET `/api/v1/semantic` |
+| Email konfirmasi | Tes dengan mock lulus; pengiriman nyata belum aktif | Tes backend |
+| Akses partner Itinerary | Kontrak dan autentikasi lulus dengan data uji; penggunaan token live perlu konfirmasi tim | Tes backend |
 
-Perintah: `npm test`
+Pengujian otomatis menggunakan emulator D1 berbasis SQLite di Node.js. Smoke test produksi membaca katalog aktual dan membuka halaman penyedia; POST reservasi Hotel serta penyimpanan pilihan dicegat dengan respons tiruan. Tidak ada reservasi atau pembayaran produksi yang dibuat oleh smoke test tersebut.
 
-**Hasil terakhir dari terminal pengembang: 35 tes lulus, 0 gagal.**
+GitHub Actions pada branch `main` dapat gagal pada job `deploy` apabila kredensial Cloudflare belum dikonfigurasi. Pada versi ini deployment manual berhasil; status workflow otomatis tidak diubah menjadi sukses. Pembaruan dokumentasi setelah versi aplikasi di atas tidak memerlukan deployment ulang.
 
-Pengujian mencakup:
-- Katalog 50 hotel di lima wilayah DIY, data kamar, validasi tanggal dan ketersediaan.
-- Reservasi tamu, pembatasan akses menggunakan token privat, pembayaran/pembatalan pada data demo, dan pencegahan pemesanan melebihi stok.
-- Login staf, sesi, dashboard, pengelolaan hotel/kamar/akun staf, dan pembatasan percobaan login.
-- Autentikasi partner, kepemilikan reservasi, penggantian token, serta `Idempotency-Key`.
-- Penanganan kesalahan dari API Wisata, normalisasi lima wilayah, dan kontrak 21 konsep atribut semantik.
-- Pengambilan rekomendasi destinasi serta pengecekan ketersediaan tiket melalui stub API yang terkontrol.
-- Batasan pemesanan tiket Wisata: fitur tidak diaktifkan tanpa konfirmasi kontrak yang aman.
+## Cakupan pengujian
 
-**Catatan:** tes berjalan dengan emulator D1 berbasis SQLite di Node.js. Lulusnya tes lokal tidak otomatis membuktikan semua tindakan di website produksi sudah berhasil.
+- Katalog awal lima wilayah, filter wilayah, tipe kamar, kapasitas, validasi tanggal, dan pencegahan pemesanan melebihi stok.
+- Cek Reservasi berdasarkan email dan kode booking, penolakan kredensial salah, pembatasan percobaan gagal, pembatalan, serta kompatibilitas akses token lama.
+- Login staf, sesi, dashboard, pengelolaan katalog, pencatatan pembayaran, autentikasi partner, kepemilikan reservasi, dan idempotensi.
+- Rekomendasi wisata, harga/kuota tiket, katalog rental, pilihan sopir, batas periode, dan penanganan kegagalan API mitra.
+- Penyimpanan serta pembacaan ulang pilihan tambahan tanpa mengubah total biaya kamar; penolakan kendaraan tidak tersedia dan destinasi di luar wilayah hotel.
+- Pemetaan lima wilayah, ontologi Hotel–Wisata v1.0.0, keselarasan CRS v0.1.1, serta endpoint semantik.
+- Tautan langsung ke aplikasi mitra dengan ID dan tanggal, tanpa data tamu, token, atau harga dalam URL.
 
-## Deployment dan API lintas layanan
+## Checklist finalisasi S-0 sampai S-4
 
-- **Cloudflare Workers:** aplikasi Hotel sudah berhasil dideploy menggunakan Worker `jogjastay-hotel-service`.
-- **Database:** menggunakan D1 `jogjastay-db` yang sudah ada. Tidak perlu membuat atau mengisi ulang database untuk pembaruan dokumentasi.
-- **Alamat website:** https://jogjastay-hotel-service.jogjawisata.workers.dev
-- **API Wisata:** https://wisata-jogja-ten.vercel.app
-- **Hotel → Wisata:** pemeriksaan `npm run check:interop` sebelumnya berhasil untuk contoh hotel di kelima wilayah. Endpoint `GET /api/v1/hotels/:id/recommendations` mengambil data dari API Wisata, bukan membuat daftar statis.
-- **Login admin:** berhasil digunakan setelah perbaikan PBKDF2 dan reset password pada 19 November 2026.
-- **Token partner Hotel:** sudah diberikan ke tim Itinerary. Pengiriman token tidak sama dengan bukti bahwa pemesanan dari aplikasi Itinerary telah sukses.
+| Revisi | Status | Bukti |
+| --- | --- | --- |
+| S-0 — penerimaan tautan Hotel | Lulus tes lokal dan live sebelumnya | `test/deep-link-browser-smoke.mjs`, `test/deep-link-live-smoke.mjs` |
+| S-0 — ID dan tanggal invalid | Lulus tes lokal | ID tidak ada, tanggal palsu, lampau, terbalik, lebih dari 30 malam, tanpa operasi tulis |
+| S-1 — akses Itinerary | Perlu konfirmasi token live | Klien `Itinerary Yogyakarta`; `GET /api/v1/partner/me` menggunakan secret di backend Itinerary |
+| S-2 — tautan Wisata | Lulus tes lokal dan live | ID destinasi, query, hash route, konteks tanggal/wilayah |
+| S-3 — tautan JogjaTrans | Lulus tes lokal dan live | Kendaraan pilihan, periode rental, opsi sopir, Service Binding |
+| S-4 — keselarasan CRS | Lulus tes otomatis | `test/crs-alignment.test.mjs`; kamus bersama dan ontologi lokal |
 
-Hasil di bagian ini merujuk pada log pengujian dan konfirmasi yang sudah dilaporkan tim Hotel, bukan pengujian ulang seluruh alur produksi pada saat dokumen ini diperbarui.
+## Bukti deployment dan navigasi
 
-## Yang masih perlu dicek bersama
+Versi `dc25d7f` telah di-deploy melalui Wrangler dengan binding `DB` ke `jogjastay-db` dan `TRANSPORT_SERVICE` ke `jogjatrans-service`. Migrasi 001 telah diterapkan pada versi sebelumnya, tanpa reset database.
+
+Keluaran smoke test produksi terbaru:
+
+```text
+PASS live outbound destinations and rental date prefill. Hotel booking and interest save mocked; no production writes.
+```
+
+Bukti tambahan tersedia pada artefak browser di [run PR #7](https://github.com/FaridAzis/jogjastay-hotel-service/actions/runs/45345158352). Gunakan screenshot tanpa data pribadi atau kredensial saat menyusun laporan.
+
+## Pengujian yang masih memerlukan koordinasi tim
 
 | Skenario | Status |
 | --- | --- |
-| API Hotel memberikan rekomendasi Wisata untuk lima wilayah | Sudah diuji |
-| Halaman rekomendasi Wisata pada browser, termasuk detail destinasi | Perlu uji browser akhir |
-| Pengecekan harga dan kuota tiket Wisata dari browser | Perlu uji browser akhir |
-| Wisata → Hotel, rekomendasi penginapan di aplikasi Wisata | Menunggu implementasi dan pengujian tim Wisata |
-| Itinerary → Hotel, membaca katalog dan membuat reservasi partner | Menunggu konfirmasi uji end-to-end tim Itinerary |
-| Pemesanan tiket wisata lintas aplikasi | Belum diaktifkan |
-| Pengiriman email dan webhook pihak ketiga | Belum dikonfirmasi end-to-end |
+| Wisata → Hotel di aplikasi Wisata | Perlu konfirmasi konfigurasi dan hasil pengujian tim Wisata |
+| Itinerary → Hotel dengan Bearer token | Perlu konfirmasi validitas token dan reservasi partner end-to-end |
+| Keseragaman CRS pada keempat layanan | Perlu pengujian gabungan |
+| Orkestrasi perjalanan lintas layanan | Perlu validasi tim Itinerary |
+| Pengiriman email konfirmasi nyata | Ditunda; Brevo belum dikonfigurasi |
+| Pembelian tiket langsung dari Hotel | Tidak diaktifkan tanpa kontrak partner yang siap |
 
 ## Cara mengulang pengujian
 
-Dari folder repository:
-
 ```bash
-npm test
-npm run check:wisata
+npm run check
 npm run check:interop
+npm install --no-save --no-audit --no-fund playwright
+npx playwright install chromium
+node test/deep-link-browser-smoke.mjs
+node test/outbound-links-browser-smoke.mjs
+node test/deep-link-live-smoke.mjs
+node test/outbound-links-live-smoke.mjs
 ```
 
-`check:wisata` dan `check:interop` membutuhkan akses internet. Keduanya melakukan pemeriksaan GET publik dan tidak membuat reservasi atau mengubah data D1.
+`check:interop` memeriksa API Wisata dan rekomendasi Hotel pada lima wilayah melalui GET publik. Tes live membutuhkan jaringan dan deployment yang berjalan. Jangan menggunakan data pribadi atau pembayaran nyata untuk demonstrasi.
 
-Untuk pengujian manual, buka website, pilih hotel pada tiap wilayah, periksa rekomendasi destinasi, lalu buka detail dan cek tiket. Catat respons gagal jika layanan Wisata tidak tersedia. Bukti pengujian tim lain harus berasal dari deployment masing-masing, bukan hanya respons stub di tes lokal.
-
-## Pembatasan pengujian
-
-Reservasi hotel dan pencatatan pembayaran digunakan sebagai data tugas kuliah. Tidak ada payment gateway untuk transaksi uang asli. Harga serta ketersediaan yang tampil tidak boleh dianggap sebagai penawaran resmi hotel. Jangan memakai data pribadi atau kartu pembayaran sungguhan saat demonstrasi.
-
-## Checklist finalisasi — S-0 sampai S-4 (24 November 2026)
-
-| Pemeriksaan | Bukti yang harus disertakan |
-| --- | --- |
-| S-0 — inbound hotel | `test/deep-link-browser-smoke.mjs`: hotel valid, tanggal kalender palsu, lampau, terbalik, lebih dari 30 malam, ID tidak ada; tanpa operasi tulis. `test/deep-link-live-smoke.mjs`: hotel aktual dan kamar yang sesuai. |
-| S-1 — akses Itinerary | Admin memastikan klien Itinerary Yogyakarta aktif; tim Itinerary menjalankan `GET /api/v1/partner/me` menggunakan token dari secret Worker. Jangan sertakan token dalam bukti. |
-| S-2 — outbound Wisata | `test/outbound-links-browser-smoke.mjs`: ID valid, query, hash route, tanggal, wilayah, privasi dan ID invalid; screenshot `hotel-outbound-wisata.png`. |
-| S-3 — outbound rental | Tes browser yang sama: POST hotel tiruan, link JogjaTrans membawa periode menginap, tidak membuat booking rental; screenshot `hotel-outbound-transport.png`. |
-| S-4 — semantik | `test/crs-alignment.test.mjs`: kelima wilayah dan status pembayaran CRS v0.1.1; ontologi Hotel–Wisata v1.0.0 tetap utuh. |
-| Produksi | `test/outbound-links-live-smoke.mjs`: navigasi nyata ke detail Wisata dan katalog JogjaTrans, booking Hotel dicegat dan ditiru agar tidak ada penulisan data produksi. |
-
-Hasil pengujian otomatis harus dirujuk dari run GitHub Actions commit yang benar. Deployment manual tidak mengubah hasil workflow yang gagal karena secrets belum dikonfigurasi; catat versi deployment Wrangler dan hasil smoke live secara terpisah. Bukti mock bukan bukti transaksi produksi. Status akses partner dan pengujian orkestrasi tetap memerlukan verifikasi pemilik akun dan tim Itinerary.
-
-## Add-on rental dan wisata
-
-Pilihan opsional diuji melalui katalog tiruan, autentikasi kode akses, penolakan kendaraan habis atau destinasi lintas wilayah, penyimpanan dan pembacaan ulang, serta perhitungan biaya kamar yang tetap. Browser live membuka reservasi kendaraan tertentu dengan tanggal dan pilihan sopir; POST Hotel serta penyimpanan pilihan dicegat dalam pengujian produksi. Migrasi 001 bersifat aditif dan dapat diterapkan ulang. Hasil CI aktual tetap menjadi bukti kelulusan.
+Bukti kelulusan tes lokal, deployment, dan pengujian lintas layanan dicatat secara terpisah. Hasil mock bukan bukti transaksi produksi.
