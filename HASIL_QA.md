@@ -62,3 +62,16 @@ Untuk pengujian manual, buka website, pilih hotel pada tiap wilayah, periksa rek
 ## Pembatasan pengujian
 
 Reservasi hotel dan pencatatan pembayaran digunakan sebagai data tugas kuliah. Tidak ada payment gateway untuk transaksi uang asli. Harga serta ketersediaan yang tampil tidak boleh dianggap sebagai penawaran resmi hotel. Jangan memakai data pribadi atau kartu pembayaran sungguhan saat demonstrasi.
+
+## Checklist finalisasi — S-0 sampai S-4 (24 November 2026)
+
+| Pemeriksaan | Bukti yang harus disertakan |
+| --- | --- |
+| S-0 — inbound hotel | `test/deep-link-browser-smoke.mjs`: hotel valid, tanggal kalender palsu, lampau, terbalik, lebih dari 30 malam, ID tidak ada; tanpa operasi tulis. `test/deep-link-live-smoke.mjs`: hotel aktual dan kamar yang sesuai. |
+| S-1 — akses Itinerary | Admin memastikan klien Itinerary Yogyakarta aktif; tim Itinerary menjalankan `GET /api/v1/partner/me` menggunakan token dari secret Worker. Jangan sertakan token dalam bukti. |
+| S-2 — outbound Wisata | `test/outbound-links-browser-smoke.mjs`: ID valid, query, hash route, tanggal, wilayah, privasi dan ID invalid; screenshot `hotel-outbound-wisata.png`. |
+| S-3 — outbound rental | Tes browser yang sama: POST hotel tiruan, link JogjaTrans membawa periode menginap, tidak membuat booking rental; screenshot `hotel-outbound-transport.png`. |
+| S-4 — semantik | `test/crs-alignment.test.mjs`: kelima wilayah dan status pembayaran CRS v0.1.1; ontologi Hotel–Wisata v1.0.0 tetap utuh. |
+| Produksi | `test/outbound-links-live-smoke.mjs`: navigasi nyata ke detail Wisata dan katalog JogjaTrans, booking Hotel dicegat dan ditiru agar tidak ada penulisan data produksi. |
+
+Hasil pengujian otomatis harus dirujuk dari run GitHub Actions commit yang benar. Deployment manual tidak mengubah hasil workflow yang gagal karena secrets belum dikonfigurasi; catat versi deployment Wrangler dan hasil smoke live secara terpisah. Bukti mock bukan bukti transaksi produksi. Status akses partner dan pengujian orkestrasi tetap memerlukan verifikasi pemilik akun dan tim Itinerary.

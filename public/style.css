@@ -434,3 +434,20 @@ input, select { min-width: 0; max-width: 100%; }
 .step-num { flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--brand); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .85rem; margin-top: 1px; }
 .step-item b { display: block; font-size: .9rem; color: var(--ink); }
 .step-item small { font-size: .8rem; color: var(--muted); }
+
+/* Final interface: predictable actions, readable receipts and responsive partner links. */
+.skip-link{position:absolute;z-index:200;left:12px;top:12px;padding:10px 14px;background:var(--surface);color:var(--brand);transform:translateY(-160%);border-radius:8px}
+.skip-link:focus{transform:translateY(0)}
+:where(a,button,input,select,textarea):focus-visible{outline:3px solid var(--brand-2);outline-offset:3px}
+.booking-trans-offer{margin:20px auto 12px;padding:18px;max-width:390px;text-align:left;border:1px solid var(--line);background:var(--surface);border-radius:12px}
+.booking-trans-offer h3{font-family:var(--display);font-size:1.25rem;margin:0 0 6px}
+.booking-trans-offer p{font-size:.86rem;line-height:1.55;margin:0 0 14px}
+.booking-trans-offer .btn{width:100%;white-space:normal}
+.partner-link{display:inline-block;color:var(--brand);font-size:.8rem;font-weight:700;text-decoration:underline;text-underline-offset:3px;margin-top:6px}
+.booking-wisata-item{align-items:flex-start}
+.wisata-detail-actions .btn{white-space:normal}
+.success .code-box{max-width:100%;display:flex;justify-content:space-between;text-align:left;gap:10px;margin:10px auto;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
+.success .code-box small{min-width:0;overflow-wrap:anywhere}
+.success .copy{flex-shrink:0}
+@media(max-width:580px){.success{padding:32px 16px 20px}.success .code-box{flex-wrap:wrap}.booking-trans-offer,.booking-wisata-offer{padding:14px}.wisata-detail-actions .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}

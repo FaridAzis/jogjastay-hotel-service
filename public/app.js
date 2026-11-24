@@ -10,6 +10,29 @@ const PLACEHOLDER = 'img/room-placeholder.svg';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const fmtDate = (iso) => { const [y, m, d] = iso.split('-'); return `${+d} ${MONTHS[+m - 1]} ${y}`; };
 const isoOffset = (days) => { const d = new Date(); d.setDate(d.getDate() + days); return d.toLocaleDateString('en-CA'); };
+// Public context only; never forward guest data or booking credentials.
+const PARTNER_APPS = {
+  wisata: 'https://wisata-jogja-ten.vercel.app',
+  trans: 'https://jogjatrans-service.jogjawisata.workers.dev'
+};
+const REGION_LABELS = ['Kota Yogyakarta', 'Sleman', 'Bantul', 'Gunungkidul', 'Kulon Progo'];
+const isRealDay = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+  !Number.isNaN(Date.parse(v+'T00:00:00Z')) && new Date(v+'T00:00:00Z').toISOString().slice(0,10) === v;
+function wisataHandoffUrl(destination, visitDate) {
+  const id = String(destination?.wisataId ?? '');
+  if (!/^[1-9]\d{0,14}$/.test(id)) return '';
+  const q = new URLSearchParams({destinationId:id});
+  if (isRealDay(visitDate) && visitDate >= isoOffset(0)) q.set('visitDate',visitDate);
+  if (REGION_LABELS.includes(destination.city)) q.set('region',destination.city);
+  return PARTNER_APPS.wisata+'/?'+q+'#/wisata/'+id;
+}
+function transHandoffUrl(checkIn,checkOut) {
+  if (!isRealDay(checkIn) || !isRealDay(checkOut) || checkIn < isoOffset(0)) return '';
+  const nights=(Date.parse(checkOut+'T00:00:00Z')-Date.parse(checkIn+'T00:00:00Z'))/86400000;
+  if (nights < 1 || nights > 30) return '';
+  // Rental end date is inclusive; checkout day is included as a suggested return day.
+  return PARTNER_APPS.trans+'/mobil?'+new URLSearchParams({startDate:checkIn,endDate:checkOut});
+}
 const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA'); };
 
 const ICON = {
@@ -57,8 +80,10 @@ const store = {
 };
 
 function bookingToken(id) {
-  const saved = store.get().find((b) => b.id === id)?.token;
-  return saved || $('#lookupToken')?.value.trim() || '';
+  const currentId=$('#lookupId')?.value.trim().toUpperCase();
+  const entered=currentId===id ? $('#lookupToken')?.value.trim() : '';
+  const saved=store.get().find(b=>b.id===id)?.token;
+  return entered || saved || '';
 }
 const bookingHeaders = (id) => ({ 'X-Booking-Token': bookingToken(id) });
 
@@ -75,8 +100,14 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.h
 
 // ---------- Nav ----------
 window.addEventListener('scroll', () => $('#nav').classList.toggle('scrolled', scrollY > 10), { passive: true });
-$('#navToggle').addEventListener('click', () => $('#navLinks').classList.toggle('open'));
-$$('#navLinks a').forEach((a) => a.addEventListener('click', () => $('#navLinks').classList.remove('open')));
+$('#navToggle').addEventListener('click', () => {
+  const open=$('#navLinks').classList.toggle('open');
+  $('#navToggle').setAttribute('aria-expanded',String(open));
+});
+$$('#navLinks a').forEach(a=>a.addEventListener('click',()=>{
+  $('#navLinks').classList.remove('open');
+  $('#navToggle').setAttribute('aria-expanded','false');
+}));
 
 // ---------- Hotels ----------
 async function loadHotels() {
@@ -140,7 +171,8 @@ $('#wisataRecommendationList').addEventListener('click', (e) => {
           <strong>${d.price == null ? 'Harga belum tersedia' : rupiah(d.price)}</strong></div>
         <p class="wisata-detail-source">Informasi destinasi disediakan oleh Wisata Jogja.</p>
         <div class="wisata-detail-actions">
-          <button class="btn btn-primary" type="button" data-wisata-tickets>Cek tiket & ketersediaan</button>
+          ${wisataHandoffUrl(d,state.checkIn) ? `<a class="btn btn-primary" data-wisata-open href="${esc(wisataHandoffUrl(d,state.checkIn))}" target="_blank" rel="noopener noreferrer">Buka di Wisata Jogja ↗</a>` : ''}
+          <button class="btn btn-light" type="button" data-wisata-tickets>Cek harga dan kuota</button>
           <button class="btn btn-light" type="button" data-close>Kembali</button>
         </div>
       </div>
@@ -397,14 +429,21 @@ function updateFilterBadge() {
 }
 
 // ---------- Rooms ----------
+let roomsRequest = 0;
 async function loadRooms() {
+  const seq=++roomsRequest;
+  const checkIn=state.checkIn, checkOut=state.checkOut;
+  state.rooms=[];
+  $('#roomGrid').innerHTML='<div class="empty" role="status">Memeriksa ketersediaan kamar…</div>';
   try {
-    state.rooms = await api(`/rooms?checkIn=${state.checkIn}&checkOut=${state.checkOut}`);
+    const rooms = await api(`/rooms?checkIn=${checkIn}&checkOut=${checkOut}`);
+    if(seq!==roomsRequest) return;
+    state.rooms=rooms;
     const n = state.rooms[0] ? state.rooms[0].nights : 0;
     $('#stayInfo').innerHTML = `<b>${fmtDate(state.checkIn)} – ${fmtDate(state.checkOut)}</b> · ${n} malam · ${state.guests} tamu`;
     renderRooms();
   } catch (e) {
-    $('#roomGrid').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if(seq===roomsRequest) $('#roomGrid').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
 
@@ -477,7 +516,10 @@ function syncDates() {
 $('#checkIn').addEventListener('change', syncDates);
 $('#searchForm').addEventListener('submit', (e) => {
   e.preventDefault();
-  state.checkIn = $('#checkIn').value; state.checkOut = $('#checkOut').value; state.guests = +$('#guestCount').value;
+  const checkIn=$('#checkIn').value, checkOut=$('#checkOut').value;
+  const nights=isRealDay(checkIn)&&isRealDay(checkOut) ? (Date.parse(checkOut+'T00:00:00Z')-Date.parse(checkIn+'T00:00:00Z'))/86400000 : 0;
+  if(nights<1||nights>30||checkIn<isoOffset(0)){toast('Pilih tanggal menginap antara 1 dan 30 malam.',false);return;}
+  state.checkIn = checkIn; state.checkOut = checkOut; state.guests = +$('#guestCount').value;
   loadRooms().then(() => $('#rooms').scrollIntoView({ behavior: 'smooth' }));
 });
 
@@ -502,7 +544,7 @@ function openBooking(r) {
       </aside>
       <div class="bm-form">
         <h2>Lengkapi pesanan</h2>
-        <p>Simpan kode reservasi dan kode akses privat untuk melihat atau membatalkan pencatatan.</p>
+        <p>Isi data tamu dan periksa biaya kamar.</p>
         <form class="form" id="bookForm" novalidate>
           <label class="field"><span>Nama lengkap tamu *</span><input name="guestName" required placeholder="Budi Santoso" autocomplete="name"></label>
           <div class="row2">
@@ -515,8 +557,8 @@ function openBooking(r) {
           </label>
           <section class="booking-addon" aria-label="Rencana wisata tambahan">
             <span class="kicker">Pilihan tambahan</span>
-            <h3>Tambah wisata ke rencana perjalanan</h3>
-            <p>Pilih tempat wisata di wilayah hotel dan cek harga serta kuota tiket. Tiket belum dipesan atau dibayar.</p>
+            <h3>Rencana wisata (opsional)</h3>
+            <p>Cek harga dan kuota tiket. Kamu dapat memesan tiket di Wisata Jogja.</p>
             <label class="field"><span>Tempat wisata</span>
               <select id="addonDestination" disabled><option value="">Memuat destinasi wisata…</option></select>
             </label>
@@ -531,9 +573,9 @@ function openBooking(r) {
             <div id="addonFeedback" class="booking-addon-feedback" role="status" aria-live="polite">Memuat pilihan wisata…</div>
             <div id="addonCostSummary" class="booking-addon-summary"></div>
           </section>
-          <p class="hint">Pencatatan ini hanya untuk pengujian alur interoperabilitas. Tidak membuat reservasi resmi pada hotel, tidak ada tagihan atau transfer uang.</p>
+          <p class="hint">Reservasi untuk proyek akademik. Tidak ada pemesanan resmi ke hotel atau transfer uang.</p>
           <div class="form-error" id="bookErr"></div>
-          <button class="btn btn-primary btn-lg btn-block" type="submit" id="bookBtn">Catat rencana menginap</button>
+          <button class="btn btn-primary btn-lg btn-block" type="submit" id="bookBtn">Pesan kamar</button>
         </form>
       </div>
     </div>`);
@@ -642,13 +684,15 @@ function openBooking(r) {
     const name = form.guestName.value.trim();
     if (!name) { $('#bookErr').textContent = 'Nama tamu wajib diisi.'; form.guestName.focus(); return; }
     const selectedAddon = addonState.chosen ? { ...addonState.chosen } : null;
+    if (!form.reportValidity()) return;
+    const stay = {checkIn:state.checkIn,checkOut:state.checkOut};
     const btn = $('#bookBtn'); btn.disabled = true; btn.textContent = 'Memproses…'; $('#bookErr').textContent = '';
     try {
       const res = await api('/hotel-bookings', { method: 'POST', body: JSON.stringify({
         hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value, guestPhone: form.guestPhone.value,
-        guests: +form.guests.value, checkIn: state.checkIn, checkOut: state.checkOut }) });
+        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut }) });
       store.add(res.bookingId, name, res.accessToken);
-      showSuccess(res, r, name, selectedAddon);
+      showSuccess(res, r, name, selectedAddon, stay);
       loadRooms(); renderRecent();
     } catch (err) {
       $('#bookErr').textContent = err.message;
@@ -658,20 +702,20 @@ function openBooking(r) {
   });
 }
 
-function showSuccess(res, r, name, selectedAddon = null) {
-  const payBtnHtml = `<button class="btn btn-primary" id="goManage">Kelola booking</button>`;
+function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}) {
+  const payBtnHtml = `<button class="btn btn-primary" id="goManage">Kelola reservasi</button>`;
   openModal(`
     <div class="success">
       <div class="check">${ICON.check}</div>
-      <h2>Rencana menginap tercatat</h2>
-      <p>Ini merupakan pencatatan perjalanan untuk pengujian sistem, bukan konfirmasi hotel. Tidak ada pembayaran yang diperlukan. Simpan kode berikut:</p>
+      <h2>Reservasi kamar tercatat</h2>
+      <p>Simpan kode booking dan kode akses untuk membuka reservasi. Tidak ada tagihan atau pembayaran sungguhan.</p>
       <div class="code-box"><b>${esc(res.bookingId)}</b><button class="copy" id="copyCode">Salin</button></div>
-      <div class="hint" style="margin:12px 0">Kode akses privat untuk mengelola booking (simpan baik-baik):</div>
+      <div class="hint" style="margin:12px 0">Kode akses privat — jangan bagikan kepada orang lain.</div>
       <div class="code-box" style="overflow-wrap:anywhere"><small>${esc(res.accessToken || 'Tidak tersedia untuk booking partner')}</small><button class="copy" id="copyAccessCode">Salin kode akses</button></div>
       <div class="summary">
         <div><span>Tamu</span><b>${esc(name)}</b></div>
         <div><span>Kamar</span><b>${esc(r.roomType)} · ${esc(r.hotelName)}</b></div>
-        <div><span>Menginap</span><b>${fmtDate(state.checkIn)} – ${fmtDate(state.checkOut)}</b></div>
+        <div><span>Menginap</span><b>${fmtDate(stay.checkIn)} – ${fmtDate(stay.checkOut)}</b></div>
         <div class="tot"><span>Perkiraan biaya</span><span>${rupiah(res.totalPrice)}</span></div>
       </div>
       ${selectedAddon ? `<div class="booking-added-plan">
@@ -681,10 +725,15 @@ function showSuccess(res, r, name, selectedAddon = null) {
         <div><span>Perkiraan kamar + tiket</span><b>${rupiah(Number(res.totalPrice) + selectedAddon.total)}</b></div>
         <small>Reservasi yang tercatat hanya kamar. Tiket wisata belum dipesan/dibayar dan bukan bagian tagihan.</small>
       </div>` : ''}
+      ${transHandoffUrl(stay.checkIn,stay.checkOut) ? `<section class="booking-trans-offer" aria-label="Rental kendaraan">
+        <h3>Butuh kendaraan?</h3>
+        <p>Tanggal menginap menjadi saran periode sewa. Lanjutkan pemesanan di JogjaTrans.</p>
+        <a class="btn btn-light" data-trans-open href="${esc(transHandoffUrl(stay.checkIn,stay.checkOut))}" target="_blank" rel="noopener noreferrer">Cari kendaraan di JogjaTrans ↗</a>
+      </section>` : ''}
       <section class="booking-wisata-offer" aria-label="Rekomendasi wisata setelah memesan kamar">
-        <span class="kicker">Sekalian jelajahi Yogyakarta?</span>
-        <h3>Tempat wisata di wilayah penginapanmu</h3>
-        <p>Pilihan wisata berikut berada dalam kabupaten/kota yang sama dengan hotel, bukan berdasarkan jarak.</p>
+        <span class="kicker">Wisata pilihan</span>
+        <h3>Wisata di wilayah hotel</h3>
+        <p>Destinasi di kabupaten atau kota yang sama. Pesan tiket di Wisata Jogja.</p>
         <div id="postBookingWisataList" class="booking-wisata-list" aria-live="polite">
           <p>Memuat pilihan wisata…</p>
         </div>
@@ -698,12 +747,12 @@ function showSuccess(res, r, name, selectedAddon = null) {
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#copyAccessCode').onclick = () => navigator.clipboard?.writeText(res.accessToken || '').then(() => toast('Kode akses privat disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, name, true); };
-  loadPostBookingWisata(r.hotelId);
+  loadPostBookingWisata(r.hotelId,stay.checkIn);
 }
 
 // Tampilkan tawaran wisata dalam konfirmasi booking tanpa mengganti kode akses tamu.
 // Gagal mengambil API Wisata tidak membatalkan booking hotel yang sudah tercatat.
-async function loadPostBookingWisata(hotelId) {
+async function loadPostBookingWisata(hotelId,visitDate) {
   const list = $('#postBookingWisataList');
   const more = $('#postBookingWisataMore');
   if (!list || !more) return;
@@ -722,6 +771,7 @@ async function loadPostBookingWisata(hotelId) {
         <div>
           <b>${esc(d.name)}</b>
           <small>${esc(d.city || 'Yogyakarta')}${d.price == null ? '' : ` · Tiket mulai ${rupiah(d.price)}`}</small>
+          ${wisataHandoffUrl(d,visitDate) ? `<a class="partner-link" data-post-wisata-open href="${esc(wisataHandoffUrl(d,visitDate))}" target="_blank" rel="noopener noreferrer">Lihat destinasi ↗</a>` : ''}
         </div>
       </article>`).join('');
     more.hidden = false;
@@ -750,8 +800,9 @@ $('#lookupForm').addEventListener('submit', (e) => {
 });
 
 async function lookup(id, name, scroll) {
+  const token=bookingToken(id);
   $('#lookupId').value = id; $('#lookupName').value = name;
-  $('#lookupToken').value = bookingToken(id);
+  $('#lookupToken').value = token;
   const out = $('#lookupResult');
   try {
     const b = await api(`/hotel-bookings/${encodeURIComponent(id)}`, { headers: bookingHeaders(id) });
@@ -764,7 +815,7 @@ async function lookup(id, name, scroll) {
 }
 
 function statusBadges(b) {
-  const ST = { confirmed: ['badge-ok', 'Confirmed'], checked_in: ['badge-brand', 'Sedang menginap'], checked_out: ['badge-muted', 'Selesai'], cancelled: ['badge-bad', 'Dibatalkan'] };
+  const ST = { confirmed: ['badge-ok', 'Tercatat'], checked_in: ['badge-brand', 'Sedang menginap'], checked_out: ['badge-muted', 'Selesai'], cancelled: ['badge-bad', 'Dibatalkan'] };
   const [cls0, lab] = ST[b.status] || ['badge-muted', b.status];
   const st = `<span class="badge ${cls0}">${lab}</span>`;
   const p = b.payment.status;
@@ -856,9 +907,7 @@ function inboundHotelOffer() {
   const hotelId = params.get('hotelId') || '';
   const checkIn = params.get('checkIn') || '';
   const checkOut = params.get('checkOut') || '';
-  const validDay = value => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    !Number.isNaN(Date.parse(value + 'T00:00:00Z')) &&
-    new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+  const validDay = isRealDay;
   if (checkIn || checkOut) {
     const nights = validDay(checkIn) && validDay(checkOut)
       ? (Date.parse(checkOut + 'T00:00:00Z') - Date.parse(checkIn + 'T00:00:00Z')) / 86400000
@@ -874,6 +923,7 @@ function inboundHotelOffer() {
   state.checkIn = $('#checkIn').value;
   state.checkOut = $('#checkOut').value;
   state.guests = +$('#guestCount').value;
+  if(hotelId && !/^[A-Za-z0-9_-]{1,40}$/.test(hotelId)) toast('Hotel pilihan mitra tidak tersedia. Pilih hotel lain.', false);
   return /^[A-Za-z0-9_-]{1,40}$/.test(hotelId) ? hotelId : '';
 }
 

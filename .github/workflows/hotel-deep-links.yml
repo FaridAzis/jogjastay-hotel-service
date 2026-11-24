@@ -26,12 +26,19 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Verify selected hotel and date prefill locally
         run: node test/deep-link-browser-smoke.mjs
-      - name: Upload browser failure screenshot
-        if: failure()
+      - name: Verify outbound links to Wisata and JogjaTrans
+        run: node test/outbound-links-browser-smoke.mjs
+      - name: Upload browser evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hotel-deep-link-browser-failure
-          path: hotel-deep-link-failure.png
+          name: hotel-handoff-browser-evidence
+          path: |
+            hotel-deep-link-failure.png
+            hotel-inbound-valid.png
+            hotel-outbound-wisata.png
+            hotel-outbound-transport.png
+            hotel-outbound-failure.png
           if-no-files-found: ignore
 
   deploy:
@@ -70,3 +77,14 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Verify actual live hotel and stay dates
         run: node test/deep-link-live-smoke.mjs
+      - name: Verify actual partner navigation and rental dates
+        run: node test/outbound-links-live-smoke.mjs
+      - name: Upload live navigation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotel-live-handoff-evidence
+          path: |
+            hotel-live-wisata.png
+            hotel-live-transport.png
+          if-no-files-found: ignore

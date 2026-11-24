@@ -42,7 +42,26 @@ try{
   assert.equal(await page.locator('#hotelFilter').inputValue(),'H-TEST');
   assert.equal(await page.locator('#hotelGrid [data-hotel="H-TEST"]').getAttribute('aria-pressed'),'true');
   await page.getByText('Jogja Test Hotel').first().waitFor();
+  await page.locator('#roomGrid [data-book="R-TEST"]').waitFor();
   assert.equal(await page.locator('#roomGrid [data-book="R-TEST"]').count(),1);
+  await page.screenshot({path:'hotel-inbound-valid.png'});
+  const badDates=[
+    ['2026-02-30',d2],
+    ['2020-01-01','2020-01-03'],
+    [d2,d1],
+    [d1,new Date(Date.now()+45*86400000).toISOString().slice(0,10)]
+  ];
+  for(const [from,to] of badDates){
+    await page.goto(base+'/?hotelId=H-TEST&checkIn='+from+'&checkOut='+to,{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>document.querySelector('#hotelFilter')?.value==='H-TEST');
+    assert.match(await page.locator('#toast').textContent(),/Tanggal dari aplikasi mitra tidak berlaku/);
+    const actualIn=await page.locator('#checkIn').inputValue(),actualOut=await page.locator('#checkOut').inputValue();
+    assert.equal((Date.parse(actualOut)-Date.parse(actualIn))/86400000,2);
+  }
+  await page.goto(base+'/?hotelId=XXX&checkIn='+d1+'&checkOut='+d2,{waitUntil:'domcontentloaded'});
+  await page.locator('#roomGrid [data-book="R-TEST"]').waitFor();
+  assert.equal(await page.locator('#hotelFilter').inputValue(),'');
+  assert.match(await page.locator('#toast').textContent(),/Hotel pilihan mitra tidak tersedia/);
   assert.equal(writes,0,'Must never create bookings on link arrival');
   assert.deepEqual(errors,[],'Must not throw JS errors');
   console.log('LULUS: inbound hotelId and date range preselect hotel, show correct room, no booking writes.');

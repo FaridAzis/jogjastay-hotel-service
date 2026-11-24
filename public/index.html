@@ -8,10 +8,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261124-final-submission">
   <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 </head>
 <body>
+<a class="skip-link" href="#top">Lewati ke konten</a>
 
 <!-- ============ NAV ============ -->
 <header class="nav" id="nav">
@@ -27,13 +28,13 @@
       <a href="/login" class="nav-staff">Login Staf</a>
     </nav>
     <a href="#rooms" class="btn btn-primary nav-cta">Lihat Kamar</a>
-    <button class="nav-toggle" id="navToggle" aria-label="Menu">
+    <button class="nav-toggle" id="navToggle" aria-label="Buka menu" aria-controls="navLinks" aria-expanded="false">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
   </div>
 </header>
 
-<main id="top">
+<main id="top" tabindex="-1">
 
 <!-- ============ HERO ============ -->
 <section class="hero">
@@ -41,9 +42,9 @@
     <div class="hero-copy">
       <span class="eyebrow"><span class="dot"></span>Katalog 50 penginapan di 5 wilayah DIY</span>
       <h1>Jelajahi penginapan di <em>Yogyakarta.</em></h1>
-      <p class="lead">Dari Malioboro dan Kaliurang hingga Parangtritis dan Gunungkidul. Temukan informasi lokasi, jenis kamar, dan kisaran harga dalam satu katalog.</p>
+      <p class="lead">Cari penginapan berdasarkan lokasi, tanggal menginap, dan jumlah tamu. Bandingkan harga kamar sebelum memesan.</p>
 
-      <p class="hint" style="margin-bottom:1rem">Informasi dalam katalog ini disediakan untuk pengujian integrasi, bukan penawaran resmi pihak hotel.</p>
+      <p class="hint" style="margin-bottom:1rem">Proyek akademik · Katalog contoh, tanpa transaksi uang.</p>
       <form class="search" id="searchForm">
         <label class="field">
           <span>Check-in</span>
@@ -78,11 +79,11 @@
       <div class="hero-photo small"><img src="https://images.unsplash.com/photo-1520250497591-112f2f40a3f4?w=600&q=80&fit=crop&crop=center" alt="" onerror="this.onerror=null;this.src='img/room-placeholder.svg'"></div>
       <div class="float-card fc-1">
         <span class="fc-icon"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z"/></svg></span>
-        <div><b>Bebas batal</b><small>Refund otomatis</small></div>
+        <div><b>Cek ketersediaan</b><small>Sesuai tanggal menginap</small></div>
       </div>
       <div class="float-card fc-2">
         <span class="fc-icon gold"><svg viewBox="0 0 24 24" style="fill:none"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h4M7 14h7"/></svg></span>
-        <div><b>Kode instan</b><small>Langsung setelah pesan</small></div>
+        <div><b>Kode booking</b><small>Untuk cek reservasi</small></div>
       </div>
     </div>
   </div>
@@ -94,9 +95,9 @@
     <div class="section-head">
       <div>
         <span class="kicker">Lokasi</span>
-        <h2>Pilih area menginap</h2>
+        <h2>Pilih penginapan</h2>
       </div>
-      <p>Klik penginapan untuk melihat pilihan tipe kamar dan harga. Rekomendasi wisata tersedia setelahnya.</p>
+      <p>Pilih hotel untuk melihat kamar, harga, dan rekomendasi wisata di wilayahnya.</p>
     </div>
     <div class="hotel-area-filter">
       <span class="hotel-area-label">Pilih daerah:</span>
@@ -122,7 +123,7 @@
     <div class="section-head">
       <div>
         <span class="kicker">Kamar</span>
-        <h2>Kamar tersedia</h2>
+        <h2>Pilihan kamar</h2>
       </div>
       <div><p id="stayInfo">Pilih tanggal untuk melihat ketersediaan.</p>
         <button type="button" class="btn btn-light" id="showWisataBtn" hidden>Lihat rekomendasi wisata</button></div>
@@ -214,8 +215,8 @@
   <div class="container manage-wrap">
     <div class="manage-card">
       <div class="manage-head">
-        <h2>Cek &amp; kelola booking</h2>
-        <p>Masukkan kode dan akses privat untuk melihat atau membatalkan pencatatan reservasi.</p>
+        <h2>Cek reservasi</h2>
+        <p>Gunakan kode booking dan kode akses privat untuk melihat atau membatalkan reservasi.</p>
       </div>
       <form class="manage-form" id="lookupForm">
         <label class="field">
@@ -227,8 +228,8 @@
           <input id="lookupName" placeholder="Budi Santoso" required>
         </label>
         <label class="field">
-          <span>Kode akses privat (dikirim saat booking)</span>
-          <input id="lookupToken" placeholder="Tempel kode akses booking" autocomplete="off">
+          <span>Kode akses privat</span>
+          <input id="lookupToken" type="password" placeholder="Kode akses saat memesan" autocomplete="off">
         </label>
         <button class="btn btn-primary btn-lg" type="submit">Cek Status</button>
       </form>
@@ -243,7 +244,7 @@
 <footer class="footer">
   <div class="container footer-inner">
     <div class="brand"><img src="img/logo.svg" alt="" width="30" height="30"><span>JogjaStay</span></div>
-    <p><a href="/login">Login staf</a> · <a href="/api/docs">Dokumentasi API</a> · Cloudflare Workers + D1</p>
+    <p><a href="/login">Login staf</a> · <a href="/api/docs">Dokumentasi API</a> · Proyek Interoperabilitas Lanjut, 2026</p>
   </div>
 </footer>
 
@@ -253,8 +254,8 @@
   <div class="modal-panel" role="dialog" aria-modal="true" id="modalPanel"></div>
 </div>
 
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=20261124-provider-handoff"></script>
+<script src="app.js?v=20261124-final-submission"></script>
 </body>
 </html>
