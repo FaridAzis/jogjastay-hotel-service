@@ -61,7 +61,9 @@ flowchart LR
 | GET | `/api/v1/hotels/{id}/availability` | Ketersediaan berdasarkan tanggal |
 | GET | `/api/v1/hotels/{id}/recommendations` | Rekomendasi Wisata Jogja |
 | GET | `/api/v1/wisata/destinations/{id}/availability` | Harga dan kuota tiket |
-| GET | `/api/v1/semantic/regions` | Pemetaan semantik wilayah |
+| GET | `/api/v1/semantic` | CRS bersama v0.1.1 (kontrak lintas empat layanan) |
+| GET | `/api/v1/semantic/regions` | Ontologi lokal Hotel–Wisata |
+| GET | `/api/v1/health` | Alias health untuk integrasi |
 | POST | `/api/v1/hotel-bookings` | Buat reservasi |
 | GET/DELETE | `/api/v1/hotel-bookings/{id}` | Detail atau pembatalan dengan autentikasi |
 | POST | `/api/v1/hotel-bookings/{id}/pay` | Pencatatan pembayaran internal |
@@ -156,3 +158,7 @@ Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, me
 - [Bukti dan checklist pengumpulan](HASIL_QA.md)
 
 Proyek akademik, 2026.
+
+### Konfigurasi Wisata → Stay
+
+Pada Vercel milik tim Wisata, set `HOTEL_API_URL=https://jogjastay-hotel-service.jogjawisata.workers.dev` dan `HOTEL_SEARCH_PATH=/api/v1/hotels`, lalu redeploy. Katalog hotel tidak membutuhkan token; `HOTEL_API_KEY` boleh kosong. Parameter `region=kabupaten-sleman` dan `city=Sleman` diterima sebagai padanan. CRS bersama tersedia melalui `/api/v1/semantic`, sedangkan `/api/v1/semantic/regions` tetap menyajikan ontologi lokal. Status HTTP 503 dari proxy Wisata sebelum konfigurasi tidak membuktikan layanan Hotel gagal.
