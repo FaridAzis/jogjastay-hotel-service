@@ -13,10 +13,10 @@ const server=createServer(async(req,res)=>{
   const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
   if(req.method==='POST'&&u.pathname==='/api/v1/hotel-bookings'){
     bookingPosts++;
-    return reply(JSON.stringify({paymentMethod:'transfer',paymentState:'unpaid',emailStatus:'accepted',bookingId:'HB-TEST1',accessToken:'SECRET-ACCESS-TOKEN',totalPrice:550000,status:'confirmed'}),'application/json',201);
+    return reply(JSON.stringify({paymentMethod:'transfer',paymentState:'unpaid',emailStatus:'accepted',bookingId:'HB-TEST1',totalPrice:550000,status:'confirmed'}),'application/json',201);
   }
   if(u.pathname==='/api/v1/hotel-bookings/HB-TEST1/interests'){
-    if(req.headers['x-booking-token']!=='SECRET-ACCESS-TOKEN')return reply('{}','application/json',403);
+    if(req.headers['x-booking-email']!==encodeURIComponent('test@example.com'))return reply('{}','application/json',403);
     if(req.method==='GET')return reply(JSON.stringify(saved));
     if(req.method==='POST'){
       interestPosts++;let raw='';for await(const chunk of req)raw+=chunk;
@@ -26,7 +26,7 @@ const server=createServer(async(req,res)=>{
   }
   if(req.method!=='GET'){unexpectedWrites++;return reply('{}','application/json',500)}
   if(u.pathname==='/api/v1/integrations/rentals')return reply(JSON.stringify({vehicles:[{id:'BRIO',name:'Honda Brio',type:u.searchParams.get('type'),withDriver:u.searchParams.get('withDriver')==='true',startDate:d1,endDate:d2,totalPrice:750000}]}));
-  if(u.pathname==='/api/v1/hotel-bookings/HB-TEST1')return reply(JSON.stringify({bookingId:'HB-TEST1',hotelId:'H-TEST',hotelName:hotel.name,roomType:'Standard',guestName:'Tamu Uji',checkIn:d1,checkOut:d2,nights:2,guests:2,totalPrice:550000,status:'confirmed',createdAt:d1+'T00:00:00Z',payment:{status:'unpaid',paidAmount:0,refundAmount:0,method:'transfer'},cancellation:{allowed:true,daysBeforeCheckIn:10}}));
+  if(u.pathname==='/api/v1/hotel-bookings/HB-TEST1'&&req.headers['x-booking-email']===encodeURIComponent('test@example.com'))return reply(JSON.stringify({bookingId:'HB-TEST1',hotelId:'H-TEST',hotelName:hotel.name,roomType:'Standard',guestName:'Tamu Uji',checkIn:d1,checkOut:d2,nights:2,guests:2,totalPrice:550000,status:'confirmed',createdAt:d1+'T00:00:00Z',payment:{status:'unpaid',paidAmount:0,refundAmount:0,method:'transfer'},cancellation:{allowed:true,daysBeforeCheckIn:10}}));
   if(u.pathname==='/')return reply(assets['index.html'],'text/html; charset=utf-8');
   if(u.pathname==='/app.js')return reply(assets['app.js'],'application/javascript; charset=utf-8');
   if(u.pathname==='/style.css')return reply(assets['style.css'],'text/css; charset=utf-8');
@@ -93,7 +93,10 @@ try{
   assert.match(await page.locator('#bookingEmailStatus').innerText(),/diterima layanan pengiriman/);
   await page.locator('a[data-trans-open]').scrollIntoViewIfNeeded();
   await page.screenshot({path:'hotel-outbound-transport.png'});
+  assert.equal(await page.locator('#copyAccessCode').count(),0);
+  assert.equal(await page.locator('#lookupToken').count(),0);
   await page.locator('#goManage').click();
+  assert.equal(await page.locator('#lookupEmail').inputValue(),'test@example.com');
   await verifyLink(page.locator('#lookupResult a[data-trans-open]'),vehicleUrl);
   await page.locator('#lookupResult [data-wisata-id="101"]').waitFor();
   assert.equal(await page.locator('#lookupResult [data-wisata-id="101"]').isChecked(),true);

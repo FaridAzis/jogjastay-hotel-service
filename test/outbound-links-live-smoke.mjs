@@ -30,6 +30,7 @@ try{
   await context.route('**/api/**',async route=>{
     const req=route.request(),u=new URL(req.url());
     if(u.origin===new URL(base).origin&&u.pathname==='/api/v1/hotel-bookings/HB-SMOKE/interests'){
+      assert.equal(req.headers()['x-booking-email'],encodeURIComponent('test@example.com'));
       if(req.method()==='POST'){
         interestPosts++;
         const payload=req.postDataJSON();
@@ -40,7 +41,8 @@ try{
     if(req.method()==='GET'||req.method()==='OPTIONS')return route.continue();
     if(u.origin===new URL(base).origin&&u.pathname==='/api/v1/hotel-bookings'&&req.method()==='POST'){
       bookingPosts++;
-      return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({bookingId:'HB-SMOKE',accessToken:'TEST-ONLY-NOT-A-REAL-TOKEN',status:'confirmed',totalPrice:room.totalPrice})});
+      assert.equal(req.postDataJSON().lookupMode,'email');
+      return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({bookingId:'HB-SMOKE',status:'confirmed',totalPrice:room.totalPrice})});
     }
     unexpectedWrites++;
     return route.abort();
@@ -75,6 +77,7 @@ try{
   await page.locator('#preBookingRental [data-rental-driver]').selectOption('true');
   await page.locator('#preBookingRental [data-rental-model]').selectOption(vehicle.id);
   await page.locator('#bookBtn').click();
+  assert.equal(await page.locator('#copyAccessCode').count(),0);
   const t=page.locator('a[data-trans-open]');
   await page.locator('.partner-interests [data-rental-model]').locator('option[value="'+vehicle.id+'"]').waitFor({state:'attached'});
   await page.locator('[data-save-interests]').click();

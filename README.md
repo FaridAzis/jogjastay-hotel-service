@@ -10,14 +10,14 @@ Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikemb
 
 - Katalog 50 penginapan di lima wilayah DIY dan 101 tipe kamar berdasarkan data awal proyek.
 - Pencarian berdasarkan tanggal menginap, jumlah tamu, wilayah, tipe kamar, dan harga.
-- Reservasi kamar dengan pengecekan kapasitas dan stok; pengelolaan reservasi menggunakan kode booking dan kode akses privat.
+- Reservasi kamar dengan pengecekan kapasitas dan stok; pengelolaan reservasi website menggunakan kode booking dan email pemesanan.
 - Rekomendasi wisata berdasarkan wilayah hotel dan pengecekan harga serta kuota tiket melalui API Wisata Jogja.
 - Layanan tambahan: pilih satu kendaraan (mobil/motor, dengan sopir bila tersedia) dan maksimal tiga destinasi wisata. Katalog diambil dari penyedia; pilihan tersimpan dapat dibuka kembali di Cek Reservasi.
 - Tautan langsung ke reservasi kendaraan pilihan beserta tanggal dan jenis layanan, serta detail destinasi wisata.
 - Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
 - Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
 - Pilihan metode pembayaran tunai, transfer, atau QRIS saat reservasi; metode pilihan disimpan tanpa mengubah status pembayaran menjadi lunas.
-- Konfirmasi email transaksional otomatis setelah reservasi website tersimpan, menggunakan Brevo apabila kredensial pengiriman telah dikonfigurasi. Staf juga dapat membuka draf email sebagai komunikasi tambahan. Kode akses privat tidak disertakan dalam email.
+- Konfirmasi email transaksional otomatis setelah reservasi website tersimpan, menggunakan Brevo apabila kredensial pengiriman telah dikonfigurasi. Staf juga dapat membuka draf email sebagai komunikasi tambahan. Email konfirmasi memuat kode booking.
 - REST API untuk konsumen Itinerary dengan autentikasi Bearer dan dukungan idempotensi.
 
 ## Arsitektur
@@ -62,7 +62,7 @@ flowchart LR
 | GET | `/api/v1/hotels/{id}/availability` | Ketersediaan berdasarkan tanggal |
 | GET | `/api/v1/hotels/{id}/recommendations` | Rekomendasi Wisata Jogja |
 | GET | `/api/v1/integrations/rentals` | Katalog JogjaTrans berdasarkan tanggal, jenis kendaraan dan sopir |
-| GET/POST | `/api/v1/hotel-bookings/{id}/interests` | Baca/simpan pilihan opsional dengan X-Booking-Token |
+| GET/POST | `/api/v1/hotel-bookings/{id}/interests` | Baca/simpan pilihan opsional dengan X-Booking-Email |
 | GET | `/api/v1/wisata/destinations/{id}/availability` | Harga dan kuota tiket |
 | GET | `/api/v1/semantic` | CRS bersama v0.1.1 (kontrak lintas empat layanan) |
 | GET | `/api/v1/semantic/regions` | Ontologi lokal Hotel–Wisata |
@@ -170,3 +170,7 @@ Pada Vercel milik tim Wisata, set `HOTEL_API_URL=https://jogjastay-hotel-service
 ### Koneksi Hotel → Transport dalam Cloudflare
 
 Worker JogjaStay menggunakan HTTP Service Binding `TRANSPORT_SERVICE` ke Worker `jogjatrans-service` untuk katalog rental. Ini selaras dengan binding `HOTEL_SERVICE` pada JogjaTrans. Kontrak HTTP/JSON, alamat tautan pengguna, dan CRS tetap sama; tidak ada perubahan pada JogjaTrans. Pada pengujian lokal tanpa binding, adapter menggunakan fetch yang dapat ditirukan. Kegagalan katalog mitra tetap menghasilkan 502 tanpa memengaruhi reservasi kamar. Deploy hanya perlu memperbarui Worker Hotel; migrasi 001 yang sudah diterapkan tidak perlu diulang.
+
+### Cek Reservasi dengan email
+
+Frontend mengirim `lookupMode: "email"` dan email wajib saat membuat reservasi; respons booking baru tidak mengandung accessToken. Cek Reservasi memakai kode booking acak dan header `X-Booking-Email` (email di-encode dengan encodeURIComponent, bukan query string). Percobaan email salah dibatasi; kode booking wajib dirahasiakan. Reservasi website lama yang memiliki email tetap bisa diakses; reservasi lama tanpa email perlu bantuan staf. Token lama tetap kompatibel pada API, dan Bearer partner Itinerary tidak berubah. Mekanisme ini bukan verifikasi kepemilikan email/OTP dan hanya digunakan untuk prototipe akademik.
