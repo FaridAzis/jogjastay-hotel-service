@@ -13,7 +13,7 @@ const get=async path=>{
 const [hotels,rooms]=await Promise.all([get('/api/v1/hotels'),get('/api/v1/rooms?checkIn='+d1+'&checkOut='+d2)]);
 let hotel,room,destination;
 for(const candidate of hotels){
-  const available=rooms.find(r=>r.hotelId===candidate.hotelId&&r.unitsAvailable>0&&r.capacity>=1);
+  const available=rooms.find(r=>r.hotelId===candidate.hotelId&&r.unitsAvailable>0&&r.capacity>=2);
   if(!available)continue;
   try{
     const rec=await get('/api/v1/hotels/'+encodeURIComponent(candidate.hotelId)+'/recommendations');
@@ -42,6 +42,7 @@ try{
   await page.waitForFunction(id=>document.querySelector('#hotelFilter')?.value===id,hotel.hotelId);
   await page.locator('[data-wisata-detail="0"]').click();
   const w=page.locator('a[data-wisata-open]');
+  await w.waitFor();
   const link=new URL(await w.getAttribute('href'));
   assert.equal(link.hostname,'wisata-jogja-ten.vercel.app');
   assert.equal(link.hash,'#/wisata/'+destination.wisataId);
