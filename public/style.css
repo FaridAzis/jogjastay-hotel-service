@@ -468,3 +468,8 @@ input, select { min-width: 0; max-width: 100%; }
 #preBookingRental summary{font-weight:700;cursor:pointer;color:var(--brand)}
 #preBookingRental[open] summary{margin-bottom:10px}
 @media(max-width:580px){.partner-interests{padding:13px}.partner-interests .row2,.rental-picker .row2{grid-template-columns:1fr}.partner-interests .btn{white-space:normal}.partner-interests .booking-wisata-item{align-items:flex-start}}
+
+/* Guest lookup: booking code and email only. */
+.manage-form{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) auto}
+.success .code-box b{overflow-wrap:anywhere;min-width:0;font-size:clamp(.95rem,3.4vw,1.25rem);letter-spacing:.01em}
+@media(max-width:700px){.manage-form{grid-template-columns:1fr}}
