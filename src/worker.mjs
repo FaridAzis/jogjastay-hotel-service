@@ -44,7 +44,7 @@ async function staffFromCookie(req,db){const token=lookupCookie(req);if(!token)r
 async function partnerFromRequest(req,db){const h=req.headers.get('authorization')||'';const m=h.match(/^(Bearer|Token)\s+(.+)$/i);const tok=m?.[2]?.trim()||req.headers.get('x-api-key');if(!tok)return null;const row=await one(db,'SELECT id,name,active FROM api_clients WHERE token_hash=?',await hash(tok));if(!row?.active)fail(401,'INVALID_TOKEN','Token API tidak valid atau dinonaktifkan');return {id:row.id,name:row.name};}
 const needStaff=(u,role)=>{if(!u)fail(401,'UNAUTHENTICATED','Silakan login sebagai staf');if(role&&u.role!==role)fail(403,'FORBIDDEN','Akses khusus admin');};
 const needPartner=p=>{if(!p)fail(401,'TOKEN_REQUIRED','Header Authorization: Bearer <token> diperlukan');};
-const getRoom=async(db,id)=>{const row=await one(db,'SELECT * FROM rooms WHERE id=?',id);if(!row)fail(404,'ROOM_NOT_FOUND','Tipe kamar tidak ditemukan');return row;};
+const getRoom=async(db,id)=>{const row=await one(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.id=?',id);if(!row)fail(404,'ROOM_NOT_FOUND','Tipe kamar tidak ditemukan');return row;};
 const getHotel=async(db,id)=>{const row=await one(db,'SELECT * FROM hotels WHERE id=?',id);if(!row)fail(404,'HOTEL_NOT_FOUND','Penginapan tidak ditemukan');return row;};
 const getBooking=async(db,id)=>{const row=await one(db,`${BOOKING_SELECT} WHERE b.id=?`,id);if(!row)fail(404,'BOOKING_NOT_FOUND','Booking tidak ditemukan');return row;};
 // Website guests authenticate with their random booking ID and matching email.
@@ -302,9 +302,9 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     return json(await hotelRecommendations(env,decodeURIComponent(m[1])));
   }
   m=path.match(/^\/hotels\/([^/]+)\/availability$/);
-  if(method==='GET'&&m){const id=decodeURIComponent(m[1]);await getHotel(db,id);const a=q.get('checkIn'),b=q.get('checkOut'),n=validRange(a,b,{allowPast:true});const rows=await all(db,'SELECT * FROM rooms WHERE hotel_id=? ORDER BY price_per_night',id);const mapped=await roomsWithDate(db,rows,a,b);return json({hotelId:id,checkIn:a,checkOut:b,nights:n,rooms:mapped.map(r=>({roomId:r.roomId,roomType:r.roomType,roomPrice:r.pricePerNight,capacity:r.capacity,unitsAvailable:r.unitsAvailable,totalPrice:r.totalPrice}))});}
+  if(method==='GET'&&m){const id=decodeURIComponent(m[1]);await getHotel(db,id);const a=q.get('checkIn'),b=q.get('checkOut'),n=validRange(a,b,{allowPast:true});const rows=await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',id);const mapped=await roomsWithDate(db,rows,a,b);return json({hotelId:id,checkIn:a,checkOut:b,nights:n,rooms:mapped.map(r=>({roomId:r.roomId,roomType:r.roomType,roomPrice:r.pricePerNight,capacity:r.capacity,unitsAvailable:r.unitsAvailable,totalPrice:r.totalPrice,provider:r.provider,entityType:r.entityType,resourceId:r.resourceId,regionId:r.regionId,name:r.name,priceUnit:r.priceUnit,currency:r.currency,price:r.price}))});}
   m=path.match(/^\/hotels\/([^/]+)$/);
-  if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT * FROM rooms WHERE hotel_id=? ORDER BY price_per_night',h.id)).map(toRoom)});}
+  if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
   m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
@@ -383,7 +383,7 @@ async function handleAdmin(req,env,ctx,method,path,q,user){
   if(method==='GET'&&path==='/activity')return json(await getActivity(db,q.get('target'),q.get('limit')));
   if(method==='GET'&&path==='/bookings')return json(await searchBookings(db,q));
   if(method==='GET'&&path==='/hotels')return json((await all(db,'SELECT * FROM hotels ORDER BY id')).map(toHotel));
-  if(method==='GET'&&path==='/rooms')return json((await all(db,'SELECT * FROM rooms ORDER BY hotel_id,id')).map(toRoom));
+  if(method==='GET'&&path==='/rooms')return json((await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id ORDER BY r.hotel_id,r.id')).map(toRoom));
   let m=path.match(/^\/bookings\/([^/]+)(?:\/(check-in|check-out|payment|cancel))?$/);
   if(m){const id=decodeURIComponent(m[1]),act=m[2],b=await getBooking(db,id);
     if(method==='GET'&&!act)return json({...toBooking(b),activity:await getActivity(db,id)});

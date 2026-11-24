@@ -107,3 +107,11 @@ Fixture [crs-v0.1.1-fixture.json](ontology/crs-v0.1.1-fixture.json) adalah cupli
 Status pemesanan terpisah dari pembayaran. Hotel memakai `unpaid`, `paid`, `refunded`, dan `partially_refunded` sebagai pencatatan internal; perjalanan Transport lama memakai `not_applicable`, sedangkan rental mempunyai status sendiri. Check-in hotel dapat menjadi **saran** tanggal kunjungan atau awal rental, bukan aturan kesetaraan tanggal. Check-out merupakan saran tanggal akhir rental yang inklusif; biaya rental tetap dihitung oleh JogjaTrans.
 
 Tautan keluar menggunakan ID tujuan dan tanggal, bukan token, data tamu, atau harga. Pemesanan dan pembayaran tetap pada masing-masing penyedia. Penyelarasan fixture ini tidak menyatakan semua repositori telah disinkronkan.
+
+## CRS pada katalog Hotel dan kamar
+
+Katalog `/api/v1/hotels` dan detail hotel kini menyertakan `provider: hotel`, `entityType: lodging`, `resourceId` (ID hotel), `regionId` (konsep wilayah sesuai data hotel), `priceUnit: night`, dan `currency: IDR`. Atribut lama seperti `hotelId` dan `city` tetap tersedia. Nilai `price` pada objek hotel adalah null karena tarif ditentukan oleh tipe kamar, bukan satu tarif untuk seluruh hotel.
+
+Katalog kamar dan detail ketersediaan menggunakan tipe CRS lodging yang sama, dengan `resourceId` sesuai `roomId`, nama tipe kamar, wilayah dari hotel induk, dan `price` sesuai tarif per malam. Nilai lama `pricePerNight` atau `roomPrice` dan `totalPrice` tetap dipertahankan. Kamus CRS v0.1.1 tidak diubah.
+
+Tes regresi memeriksa kontrak S5 JogjaTrip pada kelima wilayah dan konsistensi katalog kamar. Setelah deployment, jalankan `node tools/check-crs-catalog-live.mjs` untuk pemeriksaan GET tanpa transaksi.

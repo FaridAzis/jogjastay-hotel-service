@@ -1,4 +1,4 @@
-import {hotelCityFromAny,wisataSlugFromAny,asDestination} from './semantic.mjs';
+import {hotelCityFromAny,wisataSlugFromAny,asDestination,semanticRegion} from './semantic.mjs';
 export const REGIONS = Object.freeze(['Kota Yogyakarta','Sleman','Bantul','Gunungkidul','Kulon Progo']);
 export const METHODS = Object.freeze(['transfer','kartu','e-wallet','qris','tunai']);
 export const POLICY = 'Refund 100% jika dibatalkan ≥ 3 hari sebelum check-in, 50% jika 1–2 hari sebelumnya, dan tanpa refund pada hari check-in.';
@@ -15,8 +15,10 @@ export function validRange(a,b,{allowPast=false}={}){
   return nights;
 }
 export const split=s=>String(s||'').split(',').map(x=>x.trim()).filter(Boolean);
-export const toHotel=h=>({hotelId:h.id,name:h.name,address:h.address,city:h.city,rating:h.rating,area:h.area,description:h.description,imageUrl:h.image_url});
-export const toRoom=r=>({roomId:r.id,hotelId:r.hotel_id,roomType:r.room_type,pricePerNight:r.price_per_night,capacity:r.capacity,totalUnits:r.total_units,sizeM2:r.size_m2,bedType:r.bed_type,description:r.description,facilities:split(r.facilities),imageUrl:r.image_url});
+// Shared CRS fields are additive; native identifiers and nightly prices remain unchanged.
+const lodgingFields=(id,city,price)=>({provider:'hotel',entityType:'lodging',resourceId:String(id),regionId:semanticRegion(city)?.conceptId??null,priceUnit:'night',currency:'IDR',price});
+export const toHotel=h=>({hotelId:h.id,name:h.name,address:h.address,city:h.city,rating:h.rating,area:h.area,description:h.description,imageUrl:h.image_url,...lodgingFields(h.id,h.city,null)});
+export const toRoom=r=>({roomId:r.id,hotelId:r.hotel_id,roomType:r.room_type,pricePerNight:r.price_per_night,capacity:r.capacity,totalUnits:r.total_units,sizeM2:r.size_m2,bedType:r.bed_type,description:r.description,facilities:split(r.facilities),imageUrl:r.image_url,name:r.room_type,...lodgingFields(r.id,r.hotel_city,r.price_per_night)});
 export const isoNow=()=>new Date().toISOString();
 export const localToday=()=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}`;};
 export const nights=(a,b)=>(Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/86400000;
