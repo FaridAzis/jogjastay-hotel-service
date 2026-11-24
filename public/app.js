@@ -579,10 +579,16 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{}){
   return {get:()=>selected,ready:()=>!loading&&valid,clear:()=>{kind.value='';load();}};
 }
 function partnerPanelMarkup(){
-  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p><h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div><h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip, lalu pilih menu Paket Bundling. Paket baru disusun di JogjaTrip; reservasi kamar ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="https://jogjatrip-itinerary.azzahraghania110.workers.dev/" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
+  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p><h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div><h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="https://jogjatrip-itinerary.azzahraghania110.workers.dev/" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
 }
 async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=null){
   if(!root)return;
+  const bundling=root.querySelector('[data-bundling-link]');
+  const target=new URL('https://jogjatrip-itinerary.azzahraghania110.workers.dev/');
+  if(hotelId&&stay.checkIn&&stay.checkOut&&stay.checkIn<stay.checkOut){
+    for(const [key,value] of Object.entries({from:'jogjastay',hotelId,checkIn:stay.checkIn,checkOut:stay.checkOut}))target.searchParams.set(key,value);
+  }
+  if(bundling)bundling.href=target.href;
   const endpoint='/hotel-bookings/'+encodeURIComponent(bookingId)+'/interests',headers={'Content-Type':'application/json',...bookingHeaders(email)};
   const note=root.querySelector('[data-interests-status]'),save=root.querySelector('[data-save-interests]'),list=root.querySelector('[data-wisata-choices]'),links=root.querySelector('[data-rental-link]');
   save.disabled=true;

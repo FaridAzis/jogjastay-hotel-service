@@ -83,7 +83,15 @@ try{
   await page.locator('.partner-interests [data-rental-model]').locator('option[value="BRIO"]').waitFor({state:'attached'});
   for(const selector of ['[data-bundling-nav]','[data-bundling-link]']){
     const link=page.locator(selector);
-    assert.equal(await link.getAttribute('href'),'https://jogjatrip-itinerary.azzahraghania110.workers.dev/');
+    const target=new URL(await link.getAttribute('href'));
+    assert.equal(target.origin,'https://jogjatrip-itinerary.azzahraghania110.workers.dev');
+    if(selector==='[data-bundling-link]'){
+      assert.equal(target.searchParams.get('from'),'jogjastay');
+      assert.equal(target.searchParams.get('hotelId'),'H-TEST');
+      assert.equal(target.searchParams.get('checkIn'),d1);
+      assert.equal(target.searchParams.get('checkOut'),d2);
+      assert.deepEqual([...target.searchParams.keys()].sort(),['checkIn','checkOut','from','hotelId']);
+    }else assert.equal(target.href,'https://jogjatrip-itinerary.azzahraghania110.workers.dev/');
     assert.equal(await link.getAttribute('target'),'_blank');
     assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
   }

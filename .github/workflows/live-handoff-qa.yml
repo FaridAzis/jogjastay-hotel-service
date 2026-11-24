@@ -1,0 +1,33 @@
+name: Verify JogjaStay live handoff (read-only)
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  live-qa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Verify deployed provider (no production writes)
+        run: |
+          node tools/check-crs-catalog-live.mjs
+          node tools/check-partner-contract-live.mjs
+          node test/deep-link-live-smoke.mjs
+          node test/outbound-links-live-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-provider-handoff-evidence
+          path: |
+            hotel-*.png
+          if-no-files-found: ignore
