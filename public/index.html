@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261124-partner-interests">
+  <link rel="stylesheet" href="style.css?v=20261124-email-lookup">
   <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 </head>
 <body>
@@ -216,7 +216,7 @@
     <div class="manage-card">
       <div class="manage-head">
         <h2>Cek reservasi</h2>
-        <p>Gunakan kode booking dan kode akses privat untuk melihat atau membatalkan reservasi.</p>
+        <p>Masukkan kode booking dan email yang digunakan saat memesan untuk melihat atau membatalkan reservasi.</p>
       </div>
       <form class="manage-form" id="lookupForm">
         <label class="field">
@@ -224,12 +224,8 @@
           <input id="lookupId" placeholder="HB-1001" required autocomplete="off">
         </label>
         <label class="field">
-          <span>Nama tamu</span>
-          <input id="lookupName" placeholder="Budi Santoso" required>
-        </label>
-        <label class="field">
-          <span>Kode akses privat</span>
-          <input id="lookupToken" type="password" placeholder="Kode akses saat memesan" autocomplete="off">
+          <span>Email pemesanan</span>
+          <input id="lookupEmail" type="email" placeholder="nama@email.com" required maxlength="255" autocomplete="email">
         </label>
         <button class="btn btn-primary btn-lg" type="submit">Cek Status</button>
       </form>
@@ -256,6 +252,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=20261124-partner-interests"></script>
+<script src="app.js?v=20261124-email-lookup"></script>
 </body>
 </html>
