@@ -637,7 +637,7 @@ async function mountPartnerInterests(root,stay,hotelId,bookingId,token,initial=n
     }catch(e){if(root.isConnected)note.textContent=e.message+' Reservasi kamar tetap tercatat.';}
     finally{if(root.isConnected)save.disabled=false;}
   });
-  if(initial&&(choices.vehicle||choices.wisata?.length)){
+  if(initial&&(initial.vehicle||initial.wisata?.length)){
     note.textContent='Pilihan dari formulir sudah terisi. Klik Simpan pilihan agar dapat dibuka kembali.';
   }else if(saved.vehicle||saved.wisata?.length)note.textContent='Pilihan tersimpan. Kamu dapat mengubahnya di sini.';
 }
@@ -717,7 +717,6 @@ function openBooking(r) {
     addonSummary.innerHTML = choice
       ? `<div><span>Kamar (${r.nights} malam)</span><b>${rupiah(r.totalPrice)}</b></div>
          <div><span>Tiket ${esc(choice.name)} (${choice.qty})</span><b>${rupiah(choice.total)}</b></div>
-         <div class='addon-grand-total'><span>Perkiraan gabungan</span><b>${rupiah(r.totalPrice + choice.total)}</b></div>
          <small>Wisata baru masuk rencana. Tiket belum dipesan/dibayar dan harga dapat berubah.</small>
          <button type='button' class='btn btn-light btn-sm' id='addonRemove'>Hapus wisata</button>`
       : `<div><span>Perkiraan biaya kamar</span><b>${rupiah(r.totalPrice)}</b></div>
@@ -851,7 +850,6 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
         <b>Rencana wisata (belum dipesan)</b>
         <p>${esc(selectedAddon.name)} · ${esc(selectedAddon.visitDate)} · ${selectedAddon.qty} tiket</p>
         <div><span>Perkiraan tiket</span><b>${rupiah(selectedAddon.total)}</b></div>
-        <div><span>Perkiraan kamar + tiket</span><b>${rupiah(Number(res.totalPrice) + selectedAddon.total)}</b></div>
         <small>Reservasi yang tercatat hanya kamar. Tiket wisata belum dipesan/dibayar dan bukan bagian tagihan.</small>
       </div>` : ''}
       ${partnerPanelMarkup()}
