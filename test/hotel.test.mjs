@@ -29,6 +29,53 @@ before(()=>{
 test('region normalization and validation',()=>{assert.equal(normRegion('Kabupaten Kulon Progo'),'Kulon Progo');assert.equal(normRegion('Gunung Kidul'),'Gunungkidul');assert.equal(normRegion('Banjarmasin'),null);assert.throws(()=>validRange('2026-02-30','2026-03-03'),{code:'INVALID_DATE'});assert.equal(destination({id:123,name:'Candi',city:'Sleman'},'Sleman').name,'Candi');});
 test('50 hotel dan minimal 10 per wilayah',async()=>{const r=await call('/api/v1/regions');assert.equal(r.status,200);assert.equal(r.data.length,5);for(const x of r.data)assert.ok(x.hotelCount>=10);const h=await call('/api/v1/hotels');assert.equal(h.data.length,50);assert.ok((await call('/api/v1/hotels?city=Kulon%20Progo')).data.length>=10);});
 test('rooms and availability',async()=>{let h=await call('/api/v1/hotels/H01');assert.ok(h.data.rooms.length);let r=await call('/api/v1/rooms?city=Sleman');assert.ok(r.data.length);r=await call(`/api/v1/hotels/H01/availability?checkIn=${addDays(10)}&checkOut=${addDays(12)}`);assert.equal(r.status,200);assert.equal(r.data.nights,2);});
+test('CRS lodging catalog matches JogjaTrip S5 in all five regions',async()=>{
+ const crs=JSON.parse(fs.readFileSync(new URL('../ontology/crs-vocabulary.json',import.meta.url),'utf8'));
+ const hotels=await call('/api/v1/hotels');
+ assert.equal(hotels.status,200);assert.equal(hotels.data.length,50);
+ const seen=new Set();
+ for(const region of crs.regions){
+   const city=region.providerRepresentation.hotel;
+   const result=await call('/api/v1/hotels?city='+encodeURIComponent(city));
+   assert.equal(result.status,200);assert.ok(result.data.length>=10);
+   for(const h of result.data){
+     assert.equal(h.provider,'hotel');assert.equal(h.entityType,'lodging');
+     assert.equal(typeof h.resourceId,'string');assert.equal(h.resourceId,h.hotelId);
+     assert.equal(h.regionId,region.conceptId);assert.equal(h.city,city);
+     assert.ok(typeof h.name==='string'&&h.name);
+     assert.equal(h.currency,'IDR');assert.equal(h.priceUnit,'night');
+     assert.equal(h.price,null);seen.add(h.hotelId);
+     assert.deepEqual(h,hotels.data.find(x=>x.hotelId===h.hotelId));
+   }
+ }
+ assert.equal(seen.size,hotels.data.length);
+});
+test('CRS room metadata follows parent hotel in list, detail and dated availability',async()=>{
+ const hotels=(await call('/api/v1/hotels')).data;
+ const byId=new Map(hotels.map(h=>[h.hotelId,h]));
+ const roomCheck=(r,hotel,price)=>{
+   assert.equal(r.provider,'hotel');assert.equal(r.entityType,'lodging');
+   assert.equal(r.resourceId,r.roomId);assert.equal(r.regionId,hotel.regionId);
+   assert.equal(r.currency,'IDR');assert.equal(r.priceUnit,'night');
+   assert.equal(r.name,r.roomType);assert.equal(r.price,price);
+ };
+ const rooms=await call('/api/v1/rooms');
+ assert.equal(rooms.status,200);assert.ok(rooms.data.length>=101);
+ for(const r of rooms.data)roomCheck(r,byId.get(r.hotelId),r.pricePerNight);
+ for(const city of new Set(hotels.map(h=>h.city))){
+   const hotel=hotels.find(h=>h.city===city);
+   const detail=await call('/api/v1/hotels/'+hotel.hotelId);
+   assert.equal(detail.status,200);assert.equal(detail.data.regionId,hotel.regionId);
+   for(const r of detail.data.rooms)roomCheck(r,hotel,r.pricePerNight);
+   const dates='checkIn='+addDays(10)+'&checkOut='+addDays(12);
+   const dated=await call('/api/v1/rooms?city='+encodeURIComponent(city)+'&'+dates);
+   assert.equal(dated.status,200);assert.ok(dated.data.length);
+   for(const r of dated.data){roomCheck(r,byId.get(r.hotelId),r.pricePerNight);assert.equal(r.totalPrice,2*r.pricePerNight);}
+   const availability=await call('/api/v1/hotels/'+hotel.hotelId+'/availability?'+dates);
+   assert.equal(availability.status,200);
+   for(const r of availability.data.rooms){roomCheck(r,hotel,r.roomPrice);assert.equal(r.totalPrice,2*r.roomPrice);}
+ }
+});
 let bookingId,accessToken;
 test('guest booking with private token',async()=>{const room=(await call('/api/v1/hotels/H01')).data.rooms[0];const result=await call('/api/v1/hotel-bookings','POST',{hotelId:'H01',roomId:room.roomId,guestName:'Tamu Demo',guests:1,checkIn:addDays(10),checkOut:addDays(12)});assert.equal(result.status,201,JSON.stringify(result.data));assert.ok(result.data.bookingId);assert.ok(result.data.accessToken);bookingId=result.data.bookingId;accessToken=result.data.accessToken;});
 test('unauthorized guest cannot read/pay/cancel',async()=>{const unauthorized=await call('/api/v1/hotel-bookings/'+bookingId);assert.equal(unauthorized.status,403);const cancel=await call('/api/v1/hotel-bookings/'+bookingId,'DELETE',{reason:'demo'});assert.equal(cancel.status,403);});

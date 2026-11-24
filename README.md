@@ -47,7 +47,7 @@ JogjaStay, [JogjaTrans](https://jogjatrans-service.jogjawisata.workers.dev), dan
 
 **Orkestrasi:** Itinerary merupakan aplikasi tersendiri untuk koordinasi perjalanan lintas penyedia. JogjaStay menyediakan katalog publik serta API reservasi partner dengan autentikasi Bearer dan dukungan idempotensi. Menu Paket Bundling dan tautan pada pilihan tambahan membuka [JogjaTrip](https://jogjatrip-itinerary.azzahraghania110.workers.dev/); pengguna memilih menu Paket Bundling di aplikasi tujuan. Reservasi yang sudah tercatat tidak diimpor atau dibuat ulang secara otomatis.
 
-**Semantik:** CRS v0.1.1 menyelaraskan konsep lintas layanan. Ontologi Hotel–Wisata v1.0.0 tetap dipertahankan; misalnya, label `Sleman` dan slug `kabupaten-sleman` dipetakan ke konsep `diy:kabupaten-sleman`. Rekomendasi wilayah bukan perhitungan jarak geografis.
+**Semantik:** CRS v0.1.1 menyelaraskan konsep lintas layanan. Katalog hotel dan kamar mengembalikan identitas provider, tipe lodging, ID sumber daya, konsep wilayah, satuan per malam, serta mata uang IDR tanpa menghapus field lama. Ontologi Hotel–Wisata v1.0.0 tetap dipertahankan; misalnya, label `Sleman` dan slug `kabupaten-sleman` dipetakan ke konsep `diy:kabupaten-sleman`. Rekomendasi wilayah bukan perhitungan jarak geografis.
 
 ## API
 
@@ -116,6 +116,7 @@ Migrasi 001 untuk tabel pilihan layanan tambahan sudah diterapkan di produksi. L
 ```bash
 npm run check
 npm run check:interop
+node tools/check-crs-catalog-live.mjs
 npm install --no-save --no-audit --no-fund playwright
 npx playwright install chromium
 node test/deep-link-browser-smoke.mjs
