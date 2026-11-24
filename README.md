@@ -1,89 +1,143 @@
 # JogjaStay
 
-JogjaStay adalah aplikasi pencarian dan pemesanan penginapan di Daerah Istimewa Yogyakarta. Proyek ini dikerjakan oleh tim Hotel Service untuk mata kuliah Interoperabilitas Lanjut. Selain menyediakan katalog hotel, JogjaStay terhubung dengan aplikasi Wisata Jogja dan menyiapkan API yang bisa dipakai tim Itinerary.
+Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikembangkan oleh tim Hotel Service untuk mata kuliah **Interoperabilitas Lanjut — Itinerary Yogyakarta**, Magister Teknologi Informasi, Universitas Gadjah Mada.
 
-**Website:** https://jogjastay-hotel-service.jogjawisata.workers.dev  
-**Dokumentasi API:** https://jogjastay-hotel-service.jogjawisata.workers.dev/api/docs
+**Aplikasi:** [JogjaStay](https://jogjastay-hotel-service.jogjawisata.workers.dev) · [Health](https://jogjastay-hotel-service.jogjawisata.workers.dev/health) · [Dokumentasi API](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/docs)
 
-## Apa yang sudah bisa dilakukan?
+[![Verify JogjaStay](https://github.com/FaridAzis/jogjastay-hotel-service/actions/workflows/hotel-deep-links.yml/badge.svg)](https://github.com/FaridAzis/jogjastay-hotel-service/actions/workflows/hotel-deep-links.yml)
 
-**Untuk pengunjung**
-- Melihat 50 penginapan yang tersebar di Kota Yogyakarta, Sleman, Bantul, Gunungkidul, dan Kulon Progo.
-- Memilih dari 101 tipe kamar, menyaring berdasarkan wilayah, serta mengecek harga dan ketersediaan kamar sesuai tanggal menginap.
-- Membuat pemesanan kamar dan melihat kembali detailnya menggunakan kode booking serta kode akses privat.
-- Melihat rekomendasi tempat wisata berdasarkan wilayah hotel yang dipilih. Data destinasi diambil langsung dari API Wisata Jogja, bukan daftar yang disimpan di aplikasi Hotel.
-- Membuka detail destinasi wisata serta mengecek harga dan kuota tiket untuk tanggal kunjungan tertentu melalui layanan Wisata.
+## Fitur
 
-**Untuk admin dan resepsionis**
-- Masuk ke dashboard staf.
-- Mengelola katalog hotel, kamar, dan reservasi.
-- Mencatat check-in, check-out, serta status pembayaran pada data pemesanan.
-- Mengelola akun staf dan akses API untuk mitra integrasi (sesuai hak akses).
+- Katalog 50 penginapan di lima wilayah DIY dan 101 tipe kamar berdasarkan data awal proyek.
+- Pencarian berdasarkan tanggal menginap, jumlah tamu, wilayah, tipe kamar, dan harga.
+- Reservasi kamar dengan pengecekan kapasitas dan stok; pengelolaan reservasi menggunakan kode booking dan kode akses privat.
+- Rekomendasi wisata berdasarkan wilayah hotel dan pengecekan harga serta kuota tiket melalui API Wisata Jogja.
+- Tautan langsung ke destinasi wisata pilihan, serta pencarian kendaraan JogjaTrans dengan saran tanggal sewa.
+- Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
+- Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
+- REST API untuk konsumen Itinerary dengan autentikasi Bearer dan dukungan idempotensi.
 
-**Untuk aplikasi lain**
-- Membaca daftar hotel, kamar, wilayah, dan ketersediaan melalui REST API.
-- Mengakses rekomendasi Wisata Jogja berdasarkan hotel.
-- Menggunakan API partner untuk reservasi hotel dengan autentikasi Bearer token. Token disimpan di backend aplikasi mitra, bukan di browser.
+## Arsitektur
 
-## Integrasi dengan Wisata dan Itinerary
+| Lapisan | Teknologi |
+| --- | --- |
+| Antarmuka | HTML, CSS, JavaScript |
+| Backend | JavaScript (ES modules), Cloudflare Workers |
+| Database | Cloudflare D1 (SQLite) |
+| Pertukaran data | REST/JSON, ontologi Hotel–Wisata v1.0.0, CRS v0.1.1 |
+| Dokumentasi | OpenAPI dan Swagger UI |
+| Pengujian | Node.js test runner dan Playwright Chromium |
+| Deployment | Wrangler dan GitHub Actions |
 
-JogjaStay sudah terhubung langsung ke API [Wisata Jogja](https://wisata-jogja-ten.vercel.app). Ketika sebuah hotel dipilih, aplikasi meminta destinasi dari layanan Wisata sesuai wilayahnya. Pemetaan ini mencakup lima wilayah DIY, misalnya **Sleman** pada data Hotel dan **`kabupaten-sleman`** pada data Wisata.
+```mermaid
+flowchart LR
+    U[Pengunjung] --> H[JogjaStay]
+    S[Staf] --> H
+    H --> D[(D1 Hotel)]
+    H -->|GET katalog dan kuota| W[Wisata Jogja]
+    H -.->|Tautan konteks| W
+    H -.->|Tautan tanggal| T[JogjaTrans]
+    T -.->|ID hotel dan tanggal| H
+    I[Itinerary] -->|API partner| H
+```
 
-Rekomendasi saat ini cocok **berdasarkan kabupaten/kota**, bukan perhitungan jarak hotel ke tempat wisata.
+**Koreografi:** layanan hotel, wisata, dan rental tetap mandiri. JogjaStay mengambil rekomendasi melalui API Wisata dan meneruskan konteks publik ke aplikasi mitra. Membuka tautan tidak membuat reservasi di aplikasi tujuan. Pilihan wisata dari formulir kamar hanya rencana, bukan pembelian tiket.
 
-Arah **Hotel → Wisata** telah diuji melalui API. Untuk arah **Wisata → Hotel**, tim Wisata sedang menambahkan pengambilan katalog hotel dari JogjaStay ke aplikasi mereka. Tim Itinerary juga sudah menerima akses partner Hotel, tetapi pengujian reservasi dari aplikasi Itinerary masih perlu dikonfirmasi.
+**Orkestrasi:** Itinerary mengelola alur perjalanan lintas layanan sebagai aplikasi tersendiri. JogjaStay menyediakan kontrak reservasi partner, tetapi tidak menjalankan transaksi gabungan milik Itinerary.
 
-## Yang belum tersedia
+**Semantik:** label Hotel `Sleman` sepadan dengan kode Wisata `kabupaten-sleman` melalui konsep `diy:kabupaten-sleman`. Kelima wilayah dipetakan tanpa mengubah database sumber. Ontologi Hotel–Wisata v1.0.0 tetap dipertahankan; fixture CRS v0.1.1 digunakan untuk menguji kesesuaian wilayah dan status. Rekomendasi berdasarkan wilayah administratif, bukan jarak geografis.
 
-- **Pembelian tiket wisata langsung dari JogjaStay** belum diaktifkan. Saat ini pengguna bisa melihat detail destinasi dan mengecek harga/kuota. Reservasi tiket baru dapat diaktifkan setelah kontrak pemesanan dan penyimpanan data di layanan Wisata memenuhi kebutuhan integrasi.
-- Pembayaran dan pengembalian dana pada reservasi hotel adalah **pencatatan untuk demonstrasi**, bukan transaksi uang asli melalui payment gateway.
-- Rekomendasi hotel terdekat berdasarkan jarak belum tersedia.
-- Pengiriman email otomatis belum diaktifkan.
+## API
 
-Katalog, harga, dan reservasi yang dipakai dalam proyek ini merupakan **data untuk keperluan pembelajaran**, bukan inventaris atau tarif resmi hotel. Jangan melakukan transfer uang atau memasukkan data pembayaran sungguhan.
+| Metode | Endpoint | Kegunaan |
+| --- | --- | --- |
+| GET | `/health` | Status layanan |
+| GET | `/api/v1/regions` | Wilayah DIY |
+| GET | `/api/v1/hotels` | Katalog hotel |
+| GET | `/api/v1/hotels/{id}` | Hotel dan kamar |
+| GET | `/api/v1/rooms` | Katalog dan ketersediaan kamar |
+| GET | `/api/v1/hotels/{id}/availability` | Ketersediaan berdasarkan tanggal |
+| GET | `/api/v1/hotels/{id}/recommendations` | Rekomendasi Wisata Jogja |
+| GET | `/api/v1/wisata/destinations/{id}/availability` | Harga dan kuota tiket |
+| GET | `/api/v1/semantic/regions` | Pemetaan semantik wilayah |
+| POST | `/api/v1/hotel-bookings` | Buat reservasi |
+| GET/DELETE | `/api/v1/hotel-bookings/{id}` | Detail atau pembatalan dengan autentikasi |
+| POST | `/api/v1/hotel-bookings/{id}/pay` | Pencatatan pembayaran internal |
+| GET | `/api/v1/partner/me` | Validasi identitas partner |
+| GET | `/api/v1/partner/bookings` | Reservasi milik partner |
+| GET/POST | `/api/v1/admin/*` | Operasional staf sesuai hak akses |
 
-## Teknologi
+Spesifikasi: [OpenAPI](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/openapi.json).
 
-- **Frontend:** HTML, CSS, JavaScript
-- **Backend:** Cloudflare Workers
-- **Database:** Cloudflare D1 (SQLite)
-- **Integrasi:** REST API, JSON, pemetaan istilah wilayah
-- **Dokumentasi API:** OpenAPI / Swagger UI
+### Akses Itinerary
 
-Kode frontend dan backend berada dalam satu repository. Database JogjaStay tetap berada di D1; tidak ada kebutuhan untuk membuat database baru setiap kali kode diperbarui.
+Backend menyediakan klien awal bernama `Itinerary Yogyakarta`. Administrator perlu memeriksa status klien melalui Dashboard Staf → Klien API. Gunakan token yang sudah diterbitkan selama masih valid. Jika token hilang, rotasi hanya setelah berkoordinasi dengan tim karena token lama berhenti berlaku. Simpan token sebagai secret Worker `HOTEL_PARTNER_TOKEN` pada Itinerary, bukan dalam frontend, repository, atau laporan. Uji `GET /api/v1/partner/me` dengan header `Authorization: Bearer ...` sebelum pengujian reservasi. Jangan mengirimkan token lewat chat.
 
-## Menjalankan kode di lokal
+## Struktur repository
 
-Gunakan Node.js versi 22 atau yang lebih baru.
+```text
+public/    Antarmuka pengunjung, dashboard, dan dokumentasi API
+src/       Worker, logika bisnis, serta adapter semantik
+db/        Skema dan data awal D1
+ontology/  Kosakata lokal, RDF/SKOS, fixture CRS
+test/      Tes API, logika, semantik, dan browser
+tools/     Pemeriksaan interoperabilitas
+.github/   Workflow pengujian dan deployment
+```
+
+## Pengembangan dan deployment
+
+Prasyarat: Node.js 22+.
 
 ```bash
-npm install
-npm test
+npm ci
+npm run check
 npm run dev
 ```
 
-`npm test` menjalankan pengujian otomatis. Pada pengujian terakhir, **35 dari 35 tes lulus**. Pengujian tersebut memeriksa logika dan kontrak API; hasilnya tidak otomatis menjamin semua alur antarmuka maupun integrasi mitra sudah lolos pengujian di browser.
+Worker lokal memakai D1 lokal yang terpisah. Untuk menyiapkan data lokal pertama kali:
 
-`npm run dev` menjalankan Worker secara lokal. Database D1 lokal terpisah dari D1 yang digunakan website online, sehingga data lokal perlu disiapkan secara terpisah bila ingin mencoba alur yang membutuhkan data.
+```bash
+npx wrangler d1 execute jogjastay-db --local --file=db/schema.sql
+npx wrangler d1 execute jogjastay-db --local --file=db/seed.sql
+```
 
-**Untuk proyek yang sudah online:** jangan menjalankan kembali skrip pembuatan database atau `db/seed.sql` ke D1 remote. Itu bukan langkah yang diperlukan untuk memperbarui kode.
+Jangan menerapkan seed ke database produksi saat memperbarui aplikasi.
 
-## Beberapa endpoint yang bisa dicoba
+Deployment kode produksi:
 
-| Endpoint | Kegunaan |
-| --- | --- |
-| `GET /health` | Status layanan dan jumlah hotel |
-| `GET /api/v1/regions` | Daftar wilayah |
-| `GET /api/v1/hotels` | Katalog hotel |
-| `GET /api/v1/rooms` | Katalog dan ketersediaan kamar |
-| `GET /api/v1/hotels/H11/recommendations` | Rekomendasi wisata untuk hotel di Sleman |
-| `GET /api/v1/semantic/regions` | Pemetaan semantik wilayah |
-| `GET /api/openapi.json` | Spesifikasi OpenAPI |
+```bash
+npx wrangler deploy --config wrangler.jsonc --keep-vars
+```
 
-Endpoint partner yang mengubah atau membaca reservasi tertentu memerlukan autentikasi sesuai dokumentasi API.
+GitHub Actions dapat melakukan deploy otomatis pada `main` jika repository memiliki `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID`. Jika belum tersedia, deploy manual dengan akun Cloudflare pemilik Worker. Database dan konfigurasi yang sudah digunakan tetap dipertahankan.
 
-## Catatan pengembangan
+## Validasi
 
-Detail pemetaan istilah ada di [SEMANTIK_HOTEL_WISATA.md](SEMANTIK_HOTEL_WISATA.md). Dokumen pendukung pengujian dan integrasi lainnya juga tersedia di repository ini.
+```bash
+npm run check
+npm install --no-save --no-audit --no-fund playwright
+npx playwright install chromium
+node test/deep-link-browser-smoke.mjs
+node test/outbound-links-browser-smoke.mjs
+node test/deep-link-live-smoke.mjs
+node test/outbound-links-live-smoke.mjs
+```
 
-Proyek ini masih dikembangkan bersama tim Wisata dan Itinerary untuk melengkapi pengujian interoperabilitas dua arah dan alur reservasi antar-aplikasi.
+Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, membuka tautan mitra, dan mencegat operasi tulis: **tidak menciptakan reservasi atau pembayaran produksi**. Hasil Actions dan tangkapan layar dapat digunakan untuk bukti laporan; pengujian langsung di browser pengguna dan verifikasi token Itinerary tetap dicatat terpisah.
+
+## Batasan
+
+- Katalog, harga, dan reservasi merupakan data proyek akademik, bukan inventaris resmi penginapan. Pembayaran dan refund hanya pencatatan sistem; jangan transfer uang atau memasukkan data pembayaran sungguhan.
+- Rekomendasi wisata berdasarkan kabupaten/kota, bukan jarak.
+- Pemesanan tiket melalui backend Hotel tetap dikunci sampai kontrak partner Wisata memenuhi persyaratan. Gunakan tautan ke aplikasi Wisata untuk melanjutkan.
+- Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
+- Pengiriman email otomatis belum diaktifkan. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
+
+## Dokumentasi pendukung
+
+- [Pemetaan semantik Hotel–Wisata dan CRS](SEMANTIK_HOTEL_WISATA.md)
+- [Fixture CRS v0.1.1](ontology/crs-v0.1.1-fixture.json)
+- [Bukti dan checklist pengumpulan](HASIL_QA.md)
+
+Proyek akademik, 2026.
