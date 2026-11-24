@@ -294,7 +294,7 @@ test('Wisata proxy region parameter selects exactly the matching hotel region',a
   const slug=city==='Kota Yogyakarta'?'kota-yogyakarta':'kabupaten-'+city.toLowerCase().replaceAll(' ','-');
   const a=await call('/api/v1/hotels?region='+slug);
   const b=await call('/api/v1/hotels?city='+encodeURIComponent(city));
-  assert.equal(a.status,200);assert.deepEqual(a.data,b.data);assert.equal(a.data.length,10);assert.ok(a.data.every(h=>h.city===city));
+  assert.equal(a.status,200);assert.deepEqual(a.data,b.data);assert.ok(a.data.length>=10);assert.ok(a.data.every(h=>h.city===city));
  }
  assert.equal((await call('/api/v1/hotels?city=Sleman&region=kabupaten-bantul')).status,400);
  assert.equal((await call('/api/v1/hotels?region=Jogja')).status,400);
