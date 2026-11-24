@@ -20,6 +20,7 @@ jobs:
           node --check public/app.js
           node --check public/staff/dashboard.js
           node --check src/worker.mjs
+          node --check src/booking-email.mjs
           npm install --no-audit --no-fund
           npm test
       - name: Install Chromium for handoff test
