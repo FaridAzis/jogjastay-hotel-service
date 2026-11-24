@@ -108,6 +108,43 @@ test('login, dashboard, dan docs memakai URL asset kanonis tanpa redirect loop',
 });
 test('dashboard stats, catalog, audit, partner',async()=>{const h={Cookie:cookie};let r=await call('/api/v1/admin/stats','GET',undefined,h);assert.equal(r.status,200,JSON.stringify(r.data));assert.ok(Array.isArray(r.data.bySource));r=await call('/api/v1/admin/bookings','GET',undefined,h);assert.equal(r.status,200);r=await call('/api/v1/admin/api-clients','GET',undefined,h);assert.equal(r.status,200);assert.equal(r.data.length,1);});
 test('partner auth, room booking, ownership',async()=>{const h={Authorization:'Bearer '+env.PARTNER_TOKEN};let r=await call('/api/v1/partner/me','GET',undefined,h);assert.equal(r.status,200);const room=(await call('/api/v1/hotels/H01')).data.rooms[0];r=await call('/api/v1/hotel-bookings','POST',{hotelId:'H01',roomId:room.roomId,guestName:'Partner Demo',guests:1,checkIn:addDays(20),checkOut:addDays(22)},h);assert.equal(r.status,201);assert.equal(r.data.accessToken,undefined);const id=r.data.bookingId;const own=await call('/api/v1/hotel-bookings/'+id,'GET',undefined,h);assert.equal(own.status,200);const other=await call('/api/v1/hotel-bookings/'+id);assert.equal(other.status,403);});
+test('partner contract: auth, replay, conflicting payload, ownership, bodyless DELETE and availability',async()=>{
+ const path='/api/v1/partner/me', h={Authorization:'Bearer '+env.PARTNER_TOKEN};
+ const missing=await call(path);assert.equal(missing.status,401);assert.equal(missing.data.code,'TOKEN_REQUIRED');
+ const wrong=await call(path,'GET',undefined,{Authorization:'Bearer invalid-test-credential'});
+ assert.equal(wrong.status,401);assert.equal(wrong.data.code,'INVALID_TOKEN');
+ const me=await call(path,'GET',undefined,h);assert.equal(me.status,200);assert.equal(me.data.client.name,'Itinerary Yogyakarta');
+ const alternate='test-other-client-'+crypto.randomUUID();
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(alternate))),b=>b.toString(16).padStart(2,'0')).join('');
+ db.prepare('INSERT INTO api_clients(name,token_hash,token_prefix) VALUES(?,?,?)').run('Other test partner',digest,alternate.slice(0,8));
+ const other={Authorization:'Bearer '+alternate};
+ const room=(await call('/api/v1/hotels/H03')).data.rooms[0];
+ const body={hotelId:'H03',roomId:room.roomId,guestName:'Unique Test Guest',guestEmail:'fixture@example.invalid',guestPhone:'080000000000',guests:1,checkIn:addDays(130),checkOut:addDays(132)};
+ const auth={...h,'Idempotency-Key':'partner-contract-test-unique'};
+ const availability='/api/v1/hotels/H03/availability?checkIn='+body.checkIn+'&checkOut='+body.checkOut;
+ const stock=async()=>{const r=await call(availability);assert.equal(r.status,200);return r.data.rooms.find(x=>x.roomId===room.roomId);};
+ const before=await stock();assert.ok(before.unitsAvailable>0);
+ const created=await call('/api/v1/hotel-bookings','POST',body,auth);assert.equal(created.status,201);assert.equal(created.data.status,'confirmed');assert.equal(created.data.source,'Itinerary Yogyakarta');assert.equal(created.data.paymentState,'unpaid');assert.equal(created.data.accessToken,undefined);
+ assert.equal(created.data.totalPrice,before.totalPrice);
+ const id=created.data.bookingId,url='/api/v1/hotel-bookings/'+id;
+ assert.equal((await stock()).unitsAvailable,before.unitsAvailable-1);
+ const replay=await call('/api/v1/hotel-bookings','POST',body,auth);assert.equal(replay.status,200);assert.equal(replay.data.bookingId,id);
+ const conflict=await call('/api/v1/hotel-bookings','POST',{...body,guestName:'Different Test Guest'},auth);assert.equal(conflict.status,409);assert.equal(conflict.data.code,'IDEMPOTENCY_CONFLICT');
+ assert.equal((await stock()).unitsAvailable,before.unitsAvailable-1);
+ assert.equal((await call(url,'GET',undefined,h)).data.source,'Itinerary Yogyakarta');
+ for(const method of ['GET','DELETE']){
+   assert.equal((await call(url,method,undefined,other)).status,404);
+   assert.equal((await call(url,method)).status,403);
+   assert.equal((await call('/api/v1/hotel-bookings/'+bookingId,method,undefined,h)).status,404);
+ }
+ const malformed=await worker.fetch(new Request('https://jogjastay.workers.dev'+url,{method:'DELETE',headers:{...h,'Content-Type':'application/json'},body:'{'}),env,context);assert.equal(malformed.status,400);
+ const cancelled=await call(url,'DELETE',undefined,h);assert.equal(cancelled.status,200);assert.equal(cancelled.data.status,'cancelled');assert.equal(cancelled.data.refund.amount,0);
+ assert.equal((await call(url,'GET',undefined,h)).data.status,'cancelled');
+ assert.equal((await call(url,'DELETE',undefined,h)).status,409);
+ assert.equal((await stock()).unitsAvailable,before.unitsAvailable);
+ const log=db.prepare("SELECT detail FROM activity_log WHERE action='booking.create' AND target=?").get(id);
+ assert.ok(log);assert.ok(!/Unique Test Guest|fixture@example|080000000000/.test(log.detail));
+});
 test('Wisata integration is truthful before configured',async()=>{const r=await call('/api/v1/hotels/H01/recommendations');assert.equal(r.status,503);assert.equal(r.data.code,'WISATA_UNCONFIGURED');});
 test('idempotency key reuses same booking',async()=>{const room=(await call('/api/v1/hotels/H02')).data.rooms[0],body={hotelId:'H02',roomId:room.roomId,guestName:'Dina',guests:1,checkIn:addDays(25),checkOut:addDays(26)};const a=await call('/api/v1/hotel-bookings','POST',body,{'Idempotency-Key':'demo123'});const b=await call('/api/v1/hotel-bookings','POST',body,{'Idempotency-Key':'demo123'});assert.equal(a.status,201);assert.equal(b.status,200,JSON.stringify(b.data));assert.equal(a.data.bookingId,b.data.bookingId);});
 
@@ -412,7 +449,7 @@ test('same-account rental catalog uses HTTP service binding instead of public Wo
    const a=addDays(10),b=addDays(12);
    const result=await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+b+'&type=mobil&withDriver=true');
    assert.equal(result.status,200,JSON.stringify(result.data));
-   assert.equal(result.data.vehicles[0].id,'BRIO');assert.equal(bound,1);
+   assert.equal(result.data.vehicles[0].id,'BRIO');assert.equal(result.data.priceType,'SIMULATED');assert.equal(result.data.simulation,true);assert.ok(Number.isFinite(Date.parse(result.data.retrievedAt)));assert.equal(result.data.vehicles[0].priceType,'SIMULATED');assert.equal(result.data.vehicles[0].priceUnit,'day');assert.equal(bound,1);
    env.TRANSPORT_SERVICE.fetch=async()=>new Response('Unavailable',{status:503});
    const unavailable=await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+b+'&type=mobil&withDriver=true');
    assert.equal(unavailable.status,502);assert.equal(unavailable.data.code,'TRANSPORT_UNAVAILABLE');

@@ -21,6 +21,24 @@ Pengujian otomatis menggunakan emulator D1 berbasis SQLite di Node.js. Smoke tes
 
 GitHub Actions pada branch `main` dapat gagal pada job `deploy` apabila kredensial Cloudflare belum dikonfigurasi. Pada versi ini deployment manual berhasil; status workflow otomatis tidak diubah menjadi sukses. Pembaruan dokumentasi setelah versi aplikasi di atas tidak memerlukan deployment ulang.
 
+## Bukti tambahan 24 November 2026 — CRS katalog
+
+PR #9 ([CI](https://github.com/FaridAzis/jogjastay-hotel-service/actions/runs/45409186786)) lulus; versi `1da33bf` berhasil di-deploy dengan Version ID `ca7134c3-e05d-4bf9-9b18-1e55797ce9b5`. Log `node tools/check-crs-catalog-live.mjs` menunjukkan 50 hotel dan 101 tipe kamar pada kelima wilayah memenuhi CRS v0.1.1 (S5); GET saja, tanpa transaksi.
+
+## Penerimaan kontrak PR-S
+
+| ID | Cara pembuktian |
+| --- | --- |
+| S-GET-01 / S-GET-03 | Verifikasi katalog CRS di atas; uji ulang setelah pembaruan. |
+| S-GET-02 | `node tools/check-partner-contract-live.mjs` dan smoke outbound. |
+| S-AUTH-01 | GET partner/me dari backend JogjaTrip dengan secret yang valid; koordinasi tim. |
+| S-AUTH-02 | GET partner/me tanpa/salah token, pengujian lokal dan read-only live. POST publik tanpa token tetap merupakan booking website. |
+| S-BOOK-01–03 | Tes kontrak backend lokal: sumber, kepemilikan, replay, konflik, stok, status, pembatalan bodyless, audit tanpa nama tamu. Booking partner live dan Saga memerlukan lingkungan demo terisolasi serta persetujuan tim. |
+| S-UX-01 | Smoke browser tautan produk; navigasi Paket Bundling tersedia, prefill I5 masih menunggu JogjaTrip. |
+| S-FAIL-01 | Tes kegagalan provider dan stok/kapasitas. |
+
+Skrip `node tools/check-partner-contract-live.mjs` melakukan GET saja. Status token valid hanya dapat dibuktikan oleh pemegang secret yang diotorisasi; tidak diperlukan token dalam repository.
+
 ## Cakupan pengujian
 
 - Katalog awal lima wilayah, filter wilayah, tipe kamar, kapasitas, validasi tanggal, dan pencegahan pemesanan melebihi stok.

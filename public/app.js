@@ -534,14 +534,14 @@ $('#searchForm').addEventListener('submit', (e) => {
 // ---------- Booking ----------
 
 function rentalPickerMarkup(){
-  return '<div class="rental-picker"><div class="row2"><label class="field"><span>Jenis kendaraan</span><select data-rental-kind><option value="">Tidak perlu kendaraan</option><option value="mobil">Mobil</option><option value="motor">Motor</option></select></label><label class="field" data-driver-field hidden><span>Layanan</span><select data-rental-driver><option value="false">Lepas kunci</option><option value="true">Dengan sopir</option></select></label></div><label class="field"><span>Model kendaraan</span><select data-rental-model disabled><option value="">Pilih jenis kendaraan dahulu</option></select></label><p class="hint" data-rental-info role="status">Opsional. Harga dan ketersediaan akhir diperiksa di JogjaTrans.</p></div>';
+  return '<div class="rental-picker"><div class="row2"><label class="field"><span>Jenis kendaraan</span><select data-rental-kind><option value="">Tidak perlu kendaraan</option><option value="mobil">Mobil</option><option value="motor">Motor</option></select></label><label class="field" data-driver-field hidden><span>Layanan</span><select data-rental-driver><option value="false">Lepas kunci</option><option value="true">Dengan sopir</option></select></label></div><label class="field"><span>Model kendaraan</span><select data-rental-model disabled><option value="">Pilih jenis kendaraan dahulu</option></select></label><p class="hint" data-rental-info role="status">Opsional. Tarif rental simulasi; harga dan ketersediaan diperiksa ulang di JogjaTrans.</p></div>';
 }
 function mountRentalPicker(root,stay,initial=null,onChange=()=>{}){
   const kind=root.querySelector('[data-rental-kind]'),driver=root.querySelector('[data-rental-driver]'),driverField=root.querySelector('[data-driver-field]'),model=root.querySelector('[data-rental-model]'),info=root.querySelector('[data-rental-info]');
   let vehicles=[],selected=initial,seq=0,loading=false,valid=true;
   function display(){
-    if(selected)info.textContent=selected.name+' · '+(selected.withDriver?'Dengan sopir':'Lepas kunci')+' · Estimasi '+rupiah(selected.totalPrice)+' ('+selected.startDate+' – '+selected.endDate+'). Harga rental terpisah.';
-    else info.textContent=kind.value?'Pilih model kendaraan yang tersedia.':'Opsional. Pesan dan bayar kendaraan di JogjaTrans.';
+    if(selected)info.textContent=selected.name+' · '+(selected.withDriver?'Dengan sopir':'Lepas kunci')+' · Estimasi simulasi '+rupiah(selected.totalPrice)+' ('+selected.startDate+' – '+selected.endDate+'). Harga rental terpisah.';
+    else info.textContent=kind.value?'Pilih model kendaraan yang tersedia (tarif simulasi).':'Opsional. Pesan dan bayar kendaraan di JogjaTrans.';
     onChange(selected);
   }
   async function load(keep=false){
