@@ -13,7 +13,7 @@ const server=createServer((req,res)=>{
   const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
   if(req.method==='POST'&&u.pathname==='/api/v1/hotel-bookings'){
     bookingPosts++;
-    return reply(JSON.stringify({paymentMethod:'transfer',paymentState:'unpaid',bookingId:'HB-TEST1',accessToken:'SECRET-ACCESS-TOKEN',totalPrice:550000,status:'confirmed'}),'application/json',201);
+    return reply(JSON.stringify({paymentMethod:'transfer',paymentState:'unpaid',emailStatus:'accepted',bookingId:'HB-TEST1',accessToken:'SECRET-ACCESS-TOKEN',totalPrice:550000,status:'confirmed'}),'application/json',201);
   }
   if(req.method!=='GET'){unexpectedWrites++;return reply('{}','application/json',500)}
   if(u.pathname==='/')return reply(assets['index.html'],'text/html; charset=utf-8');
@@ -67,6 +67,7 @@ try{
   assert.equal(bookingPosts,1,'Only one mocked booking');
   assert.match(await page.locator('.success .summary').innerText(),/Transfer bank/);
   assert.match(await page.locator('.success .summary').innerText(),/Belum dibayar/);
+  assert.match(await page.locator('#bookingEmailStatus').innerText(),/diterima layanan pengiriman/);
   await page.locator('a[data-trans-open]').scrollIntoViewIfNeeded();
   await page.screenshot({path:'hotel-outbound-transport.png'});
   await page.close();
