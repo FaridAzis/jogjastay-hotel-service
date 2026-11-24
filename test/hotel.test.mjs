@@ -299,3 +299,49 @@ test('Wisata proxy region parameter selects exactly the matching hotel region',a
  assert.equal((await call('/api/v1/hotels?city=Sleman&region=kabupaten-bantul')).status,400);
  assert.equal((await call('/api/v1/hotels?region=Jogja')).status,400);
 });
+
+test('optional provider interests are saved by booking owner without partner writes or changing hotel cost',async()=>{
+ const migration=fs.readFileSync(new URL('../db/migrations/001_partner_interests.sql',import.meta.url),'utf8');
+ db.exec(migration);db.exec(migration);
+ const hotel=(await call('/api/v1/hotels?city=Sleman')).data[0];
+ const room=(await call('/api/v1/hotels/'+hotel.hotelId)).data.rooms[0];
+ const a=addDays(90),b=addDays(92),body={hotelId:hotel.hotelId,roomId:room.roomId,guestName:'Uji pilihan',guests:1,checkIn:a,checkOut:b};
+ const result=await call('/api/v1/hotel-bookings','POST',body);
+ assert.equal(result.status,201);
+ const id=result.data.bookingId,path='/api/v1/hotel-bookings/'+id+'/interests',h={'X-Booking-Token':result.data.accessToken};
+ const old=globalThis.fetch;env.WISATA_API_BASE_URL='https://wisata.example';
+ let calls=0;
+ globalThis.fetch=async(url,opts)=>{
+   assert.ok(!opts?.method||opts.method==='GET','Only read partner catalogs');
+   const u=new URL(url);calls++;
+   if(u.hostname==='jogjatrans-service.jogjawisata.workers.dev'){
+     const startDate=u.searchParams.get('startDate'),endDate=u.searchParams.get('endDate'),type=u.searchParams.get('type'),withDriver=u.searchParams.get('withDriver')==='true';
+     const v={id:'BRIO',name:'Honda Brio',type,withDriver,startDate,endDate,totalPrice:750000,unitsAvailable:2,available:true,seats:5};
+     return Response.json({startDate,endDate,vehicles:[v,{...v,id:'FULL',available:false,unitsAvailable:0}]});
+   }
+   assert.equal(u.searchParams.get('region'),'kabupaten-sleman');
+   return Response.json([{id:101,name:'Candi',region:'kabupaten-sleman',price:15000},{id:102,name:'Lain wilayah',region:'kabupaten-bantul'}]);
+ };
+ try{
+   const q=await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+b+'&type=mobil&withDriver=true');
+   assert.equal(q.status,200);assert.equal(q.data.vehicles.length,1);assert.equal(q.data.vehicles[0].id,'BRIO');
+   assert.equal((await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+b+'&type=motor&withDriver=true')).status,400);
+   const long=await call('/api/v1/integrations/rentals?checkIn='+a+'&checkOut='+addDays(120));
+   assert.equal(long.status,200);assert.equal(long.data.endDate,addDays(119));
+   const input={vehicle:{id:'BRIO',type:'mobil',withDriver:true},wisata:[{id:'101',visitDate:a}]};
+   assert.equal((await call(path,'POST',input)).status,403);
+   assert.equal((await call(path,'GET',undefined,h)).data.vehicle,null);
+   const saved=await call(path,'POST',input,h);
+   assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.vehicle.id,'BRIO');assert.equal(saved.data.wisata[0].name,'Candi');
+   const reopened=await call(path,'GET',undefined,h);assert.deepEqual(reopened.data,saved.data);
+   assert.equal((await call(path,'POST',{...input,vehicle:{...input.vehicle,id:'FULL'}},h)).status,409);
+   assert.equal((await call(path,'POST',{...input,wisata:[{id:'102',visitDate:a}]},h)).status,400);
+   assert.equal((await call(path,'POST',{...input,wisata:[{id:'101',visitDate:'2026-02-30'}]},h)).status,400);
+   assert.deepEqual((await call(path,'GET',undefined,h)).data,saved.data);
+   const booking=await call('/api/v1/hotel-bookings/'+id,'GET',undefined,h);
+   assert.equal(booking.data.totalPrice,result.data.totalPrice);assert.equal(booking.data.payment.status,'unpaid');
+   assert.ok(calls>0);
+   assert.equal((await call(path,'POST',{vehicle:null,wisata:[]},h)).status,200);
+   assert.deepEqual((await call(path,'GET',undefined,h)).data,{vehicle:null,wisata:[]});
+ }finally{globalThis.fetch=old;delete env.WISATA_API_BASE_URL;}
+});
