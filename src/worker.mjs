@@ -1,4 +1,5 @@
 import {semanticDescription} from './semantic.mjs';
+import {sendBookingConfirmation} from './booking-email.mjs';
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
  * Database: Cloudflare D1, UI: frontend asli Ai, public/.
@@ -82,6 +83,19 @@ async function createBooking(req,env,ctx,partner,body,sourceOverride){
   }catch(e){if(idKey){const existing=await one(db,'SELECT response,request_hash FROM idempotency_keys WHERE key=?',idKey);if(existing){if(existing.request_hash!==bodyHash)fail(409,'IDEMPOTENCY_CONFLICT','Idempotency-Key digunakan untuk request berbeda');return json(JSON.parse(existing.response),200);}}throw e;}
   await audit(env,partner?`partner:${partner.name}`:'tamu','booking.create',id,`${guestName} ${body.checkIn}–${body.checkOut}`);
   await emitWebhook(env,ctx,'booking.confirmed',{...result,hotelId,roomId,checkIn:body.checkIn,checkOut:body.checkOut,source});
+  // A failed email must never roll back a successful reservation or cause a duplicate booking.
+  if(source==='website' && !partner){
+    try{
+      const hotel=await getHotel(db,hotelId);
+      result.emailStatus=await sendBookingConfirmation(env,{
+        bookingId:id,guestEmail:email,hotelName:hotel.name,roomType:room.room_type,
+        checkIn:body.checkIn,checkOut:body.checkOut,guests,totalPrice:result.totalPrice,paymentMethod
+      });
+    }catch{result.emailStatus='failed';}
+    if(idKey){
+      try{await run(db,'UPDATE idempotency_keys SET response=? WHERE key=?',JSON.stringify(result),idKey);}catch{/* Booking remains committed. */}
+    }
+  }
   return json(result,201);
 }
 async function payBooking(env,ctx,id,body,actor){
