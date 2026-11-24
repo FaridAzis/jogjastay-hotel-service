@@ -45,7 +45,7 @@ JogjaStay, [JogjaTrans](https://jogjatrans-service.jogjawisata.workers.dev), dan
 
 **Koreografi:** sebelum atau sesudah memesan kamar, pelanggan dapat memilih layanan tambahan. Setelah kamar tercatat, satu kendaraan dan maksimal tiga destinasi dapat disimpan serta dibuka kembali melalui Cek Reservasi. Tautan membawa ID layanan dan konteks tanggal ke penyedia. Pilihan tersebut tidak membuat reservasi atau pembayaran di aplikasi mitra.
 
-**Orkestrasi:** Itinerary merupakan aplikasi tersendiri untuk koordinasi perjalanan lintas penyedia. JogjaStay menyediakan katalog publik serta API reservasi partner dengan autentikasi Bearer dan dukungan idempotensi.
+**Orkestrasi:** Itinerary merupakan aplikasi tersendiri untuk koordinasi perjalanan lintas penyedia. JogjaStay menyediakan katalog publik serta API reservasi partner dengan autentikasi Bearer dan dukungan idempotensi. Menu Paket Bundling dan tautan pada pilihan tambahan membuka [JogjaTrip](https://jogjatrip-itinerary.azzahraghania110.workers.dev/); pengguna memilih menu Paket Bundling di aplikasi tujuan. Reservasi yang sudah tercatat tidak diimpor atau dibuat ulang secara otomatis.
 
 **Semantik:** CRS v0.1.1 menyelaraskan konsep lintas layanan. Ontologi Hotel–Wisata v1.0.0 tetap dipertahankan; misalnya, label `Sleman` dan slug `kabupaten-sleman` dipetakan ke konsep `diy:kabupaten-sleman`. Rekomendasi wilayah bukan perhitungan jarak geografis.
 

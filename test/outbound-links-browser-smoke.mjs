@@ -81,6 +81,12 @@ try{
   await verifyLink(page.locator('a[data-trans-open]'),vehicleUrl);
   await page.locator('[data-wisata-id="101"]').check();
   await page.locator('.partner-interests [data-rental-model]').locator('option[value="BRIO"]').waitFor({state:'attached'});
+  for(const selector of ['[data-bundling-nav]','[data-bundling-link]']){
+    const link=page.locator(selector);
+    assert.equal(await link.getAttribute('href'),'https://jogjatrip-itinerary.azzahraghania110.workers.dev/');
+    assert.equal(await link.getAttribute('target'),'_blank');
+    assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
+  }
   await page.locator('[data-save-interests]').click();
   await page.getByText('Pilihan tersimpan. Reservasi dan pembayaran mitra tetap terpisah.').waitFor();
   assert.equal(interestPosts,1);
