@@ -150,13 +150,18 @@ function rentalWindow(checkIn,checkOut){
   // Hotel checkout is exclusive; rental is inclusive. Limit a 30-night stay to 30 rental days.
   return {startDate:checkIn,endDate:n===30?new Date(Date.parse(checkOut+'T00:00:00Z')-86400000).toISOString().slice(0,10):checkOut};
 }
-async function rentalOptions(checkIn,checkOut,type,withDriver){
+async function rentalOptions(env,checkIn,checkOut,type,withDriver){
   const dates=rentalWindow(checkIn,checkOut);
   if(!['mobil','motor'].includes(type)||typeof withDriver!=='boolean'||(type==='motor'&&withDriver))fail(400,'INVALID_RENTAL_FILTER','Pilihan kendaraan tidak valid');
   const url=new URL('/api/v1/rentals/vehicles',TRANS_ORIGIN);
   url.search=new URLSearchParams({...dates,type,withDriver:String(withDriver)}).toString();
   let data;try{
-    const res=await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(4500)});
+    // Same-account Workers use a Service Binding, as JogjaTrans already does for Hotel.
+    const request=new Request(url.href,{method:'GET',headers:{Accept:'application/json'},signal:AbortSignal.timeout(4500)});
+    const res=env.TRANSPORT_SERVICE
+      ? await env.TRANSPORT_SERVICE.fetch(request)
+      : await fetch(url,{headers:{Accept:'application/json'},signal:AbortSignal.timeout(4500)});
+    if(!res.ok)console.warn('JogjaTrans catalog returned HTTP '+res.status);
     if(!res.ok)throw Error('upstream');
     data=await res.json();
   }catch{fail(502,'TRANSPORT_UNAVAILABLE','Katalog JogjaTrans belum dapat diakses');}
@@ -191,7 +196,7 @@ async function savePartnerInterests(env,b,input){
   if(input.vehicle!=null){
     const v=input.vehicle;
     if(typeof v!=='object'||typeof v.id!=='string'||!/^[A-Za-z0-9_-]{1,60}$/.test(v.id))fail(400,'INVALID_INTERESTS','Kendaraan tidak valid');
-    const catalog=await rentalOptions(b.check_in_date,b.check_out_date,v.type,v.withDriver);
+    const catalog=await rentalOptions(env,b.check_in_date,b.check_out_date,v.type,v.withDriver);
     vehicle=catalog.vehicles.find(x=>x.id===v.id);
     if(!vehicle)fail(409,'VEHICLE_UNAVAILABLE','Kendaraan pilihan belum tersedia. Pilih kendaraan lain.');
   }
@@ -237,7 +242,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   if(method==='GET'&&path==='/integrations/rentals'){
     const driver=q.get('withDriver')||'false';
     if(!['true','false'].includes(driver))fail(400,'INVALID_RENTAL_FILTER','Pilihan sopir tidak valid');
-    return json(await rentalOptions(q.get('checkIn'),q.get('checkOut'),q.get('type')||'mobil',driver==='true'));
+    return json(await rentalOptions(env,q.get('checkIn'),q.get('checkOut'),q.get('type')||'mobil',driver==='true'));
   }
   if(method==='GET'&&path==='/policy')return json({cancellation:POLICY,paymentMethods:METHODS});
   if(method==='GET'&&path==='/wisata/tickets/capability')return json({bookingAvailable:await wisataBookingReady(env)});
