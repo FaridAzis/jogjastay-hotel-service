@@ -24,11 +24,19 @@ for(const candidate of hotels){
 assert.ok(hotel&&room&&destination,'No available hotel and mapped destination found');
 const browser=await chromium.launch({headless:true});
 const context=await browser.newContext({viewport:{width:1280,height:900},locale:'id-ID',timezoneId:'Asia/Jakarta'});
-let bookingPosts=0,unexpectedWrites=0;
+let bookingPosts=0,unexpectedWrites=0,interestPosts=0,saved={vehicle:null,wisata:[]};
 const page=await context.newPage();
 try{
   await context.route('**/api/**',async route=>{
     const req=route.request(),u=new URL(req.url());
+    if(u.origin===new URL(base).origin&&u.pathname==='/api/v1/hotel-bookings/HB-SMOKE/interests'){
+      if(req.method()==='POST'){
+        interestPosts++;
+        const payload=req.postDataJSON();
+        saved={vehicle:payload.vehicle?{...payload.vehicle,name:'Smoke vehicle'}:null,wisata:payload.wisata};
+      }
+      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(saved)});
+    }
     if(req.method()==='GET'||req.method()==='OPTIONS')return route.continue();
     if(u.origin===new URL(base).origin&&u.pathname==='/api/v1/hotel-bookings'&&req.method()==='POST'){
       bookingPosts++;
@@ -59,18 +67,32 @@ try{
   await page.locator('#bookForm [name=guests]').selectOption('1');
   await page.locator('#bookForm [name=guestEmail]').fill('test@example.com');
   await page.locator('#bookForm [name=paymentMethod]').selectOption('transfer');
+  const catalog=await get('/api/v1/integrations/rentals?checkIn='+d1+'&checkOut='+d2+'&type=mobil&withDriver=true');
+  const vehicle=catalog.vehicles[0];
+  assert.ok(vehicle,'Expected a vehicle available in live catalog');
+  await page.locator('#preBookingRental summary').click();
+  await page.locator('#preBookingRental [data-rental-kind]').selectOption('mobil');
+  await page.locator('#preBookingRental [data-rental-driver]').selectOption('true');
+  await page.locator('#preBookingRental [data-rental-model]').selectOption(vehicle.id);
   await page.locator('#bookBtn').click();
   const t=page.locator('a[data-trans-open]');
+  await page.locator('.partner-interests [data-rental-model]').locator('option[value="'+vehicle.id+'"]').waitFor({state:'attached'});
+  await page.locator('[data-save-interests]').click();
+  await page.getByText('Pilihan tersimpan. Reservasi dan pembayaran mitra tetap terpisah.').waitFor();
+  assert.equal(interestPosts,1);assert.equal(saved.vehicle.id,vehicle.id);
   const [transport]=await Promise.all([context.waitForEvent('page'),t.click()]);
   await transport.waitForLoadState('domcontentloaded');
   assert.equal(new URL(transport.url()).hostname,'jogjatrans-service.jogjawisata.workers.dev');
-  assert.equal(new URL(transport.url()).pathname,'/mobil');
-  const from=transport.locator('#filterForm [name=startDate]'),to=transport.locator('#filterForm [name=endDate]');
+  assert.equal(new URL(transport.url()).pathname,'/reservasi');
+  assert.equal(new URL(transport.url()).searchParams.get('vehicle'),vehicle.id);
+  const from=transport.locator('#bookingForm [name=startDate]'),to=transport.locator('#bookingForm [name=endDate]');
   await from.waitFor({timeout:30000});
   assert.equal(await from.inputValue(),d1);
   assert.equal(await to.inputValue(),d2);
+  assert.equal(await transport.locator('#bookingForm [name=withDriver]').inputValue(),'true');
+  assert.equal((await transport.locator('.summary-panel h2').innerText()).trim(),vehicle.name);
   await transport.screenshot({path:'hotel-live-transport.png'}).catch(()=>{});
   assert.equal(bookingPosts,1);
   assert.equal(unexpectedWrites,0);
-  console.log('PASS live outbound destinations and rental date prefill. Hotel booking mocked; no production writes.');
+  console.log('PASS live outbound destinations and rental date prefill. Hotel booking and interest save mocked; no production writes.');
 }finally{await browser.close()}

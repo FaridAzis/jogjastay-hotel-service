@@ -7,15 +7,26 @@ const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,re
 const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
 const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
 const dest=(wisataId,city)=>({wisataId,name:'Destinasi '+wisataId,city,description:'Uji',price:15000,imageUrl:null,url:null});
-let destinations=[dest('101','Sleman')],bookingPosts=0,unexpectedWrites=0;
-const server=createServer((req,res)=>{
+let destinations=[dest('101','Sleman')],bookingPosts=0,unexpectedWrites=0,interestPosts=0,saved={vehicle:null,wisata:[]};
+const server=createServer(async(req,res)=>{
   const u=new URL(req.url,'http://localhost');
   const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
   if(req.method==='POST'&&u.pathname==='/api/v1/hotel-bookings'){
     bookingPosts++;
     return reply(JSON.stringify({paymentMethod:'transfer',paymentState:'unpaid',emailStatus:'accepted',bookingId:'HB-TEST1',accessToken:'SECRET-ACCESS-TOKEN',totalPrice:550000,status:'confirmed'}),'application/json',201);
   }
+  if(u.pathname==='/api/v1/hotel-bookings/HB-TEST1/interests'){
+    if(req.headers['x-booking-token']!=='SECRET-ACCESS-TOKEN')return reply('{}','application/json',403);
+    if(req.method==='GET')return reply(JSON.stringify(saved));
+    if(req.method==='POST'){
+      interestPosts++;let raw='';for await(const chunk of req)raw+=chunk;
+      const v=JSON.parse(raw);saved={vehicle:v.vehicle?{...v.vehicle,name:'Honda Brio',startDate:d1,endDate:d2,totalPrice:750000}:null,wisata:v.wisata.map(d=>({...d,name:'Destinasi '+d.id,city:'Sleman'}))};
+      return reply(JSON.stringify(saved));
+    }
+  }
   if(req.method!=='GET'){unexpectedWrites++;return reply('{}','application/json',500)}
+  if(u.pathname==='/api/v1/integrations/rentals')return reply(JSON.stringify({vehicles:[{id:'BRIO',name:'Honda Brio',type:u.searchParams.get('type'),withDriver:u.searchParams.get('withDriver')==='true',startDate:d1,endDate:d2,totalPrice:750000}]}));
+  if(u.pathname==='/api/v1/hotel-bookings/HB-TEST1')return reply(JSON.stringify({bookingId:'HB-TEST1',hotelId:'H-TEST',hotelName:hotel.name,roomType:'Standard',guestName:'Tamu Uji',checkIn:d1,checkOut:d2,nights:2,guests:2,totalPrice:550000,status:'confirmed',createdAt:d1+'T00:00:00Z',payment:{status:'unpaid',paidAmount:0,refundAmount:0,method:'transfer'},cancellation:{allowed:true,daysBeforeCheckIn:10}}));
   if(u.pathname==='/')return reply(assets['index.html'],'text/html; charset=utf-8');
   if(u.pathname==='/app.js')return reply(assets['app.js'],'application/javascript; charset=utf-8');
   if(u.pathname==='/style.css')return reply(assets['style.css'],'text/css; charset=utf-8');
@@ -46,7 +57,7 @@ async function verifyLink(link,expected){
   assert.match(await link.getAttribute('rel'),/noopener/);
   assert.match(await link.getAttribute('rel'),/noreferrer/);
   const href=new URL(expected);
-  for(const key of href.searchParams.keys())assert.ok(['destinationId','visitDate','region','startDate','endDate'].includes(key),'Unexpected URL field: '+key);
+  for(const key of href.searchParams.keys())assert.ok(['destinationId','visitDate','region','startDate','endDate','vehicle','withDriver'].includes(key),'Unexpected URL field: '+key);
 }
 const wisataUrl='https://wisata-jogja-ten.vercel.app/?destinationId=101&visitDate='+d1+'&region=Sleman#/wisata/101';
 try{
@@ -61,8 +72,20 @@ try{
   await page.fill('#bookForm [name=guestEmail]','test@example.com');
   await page.fill('#bookForm [name=guestPhone]','081234567890');
   await page.selectOption('#bookForm [name=paymentMethod]','transfer');
+  await page.locator('#preBookingRental summary').click();
+  await page.locator('#preBookingRental [data-rental-kind]').selectOption('mobil');
+  await page.locator('#preBookingRental [data-rental-driver]').selectOption('true');
+  await page.locator('#preBookingRental [data-rental-model]').selectOption('BRIO');
   await page.click('#bookBtn');
-  await verifyLink(page.locator('a[data-trans-open]'),'https://jogjatrans-service.jogjawisata.workers.dev/mobil?startDate='+d1+'&endDate='+d2);
+  const vehicleUrl='https://jogjatrans-service.jogjawisata.workers.dev/reservasi?startDate='+d1+'&endDate='+d2+'&vehicle=BRIO&withDriver=true';
+  await verifyLink(page.locator('a[data-trans-open]'),vehicleUrl);
+  await page.locator('[data-wisata-id="101"]').check();
+  await page.locator('.partner-interests [data-rental-model]').locator('option[value="BRIO"]').waitFor({state:'attached'});
+  await page.locator('[data-save-interests]').click();
+  await page.getByText('Pilihan tersimpan. Reservasi dan pembayaran mitra tetap terpisah.').waitFor();
+  assert.equal(interestPosts,1);
+  assert.equal(saved.vehicle.id,'BRIO');
+  assert.equal(saved.wisata[0].id,'101');
   await verifyLink(page.locator('a[data-post-wisata-open]').first(),wisataUrl);
   assert.equal(bookingPosts,1,'Only one mocked booking');
   assert.match(await page.locator('.success .summary').innerText(),/Transfer bank/);
@@ -70,6 +93,10 @@ try{
   assert.match(await page.locator('#bookingEmailStatus').innerText(),/diterima layanan pengiriman/);
   await page.locator('a[data-trans-open]').scrollIntoViewIfNeeded();
   await page.screenshot({path:'hotel-outbound-transport.png'});
+  await page.locator('#goManage').click();
+  await verifyLink(page.locator('#lookupResult a[data-trans-open]'),vehicleUrl);
+  await page.locator('#lookupResult [data-wisata-id="101"]').waitFor();
+  assert.equal(await page.locator('#lookupResult [data-wisata-id="101"]').isChecked(),true);
   await page.close();
   // Negative IDs and dates, small viewport.
   destinations=[dest('101','Jogja'),dest('0101','Sleman'),dest('abc','Sleman')];

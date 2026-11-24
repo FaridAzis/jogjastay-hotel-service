@@ -451,3 +451,20 @@ input, select { min-width: 0; max-width: 100%; }
 .success .copy{flex-shrink:0}
 @media(max-width:580px){.success{padding:32px 16px 20px}.success .code-box{flex-wrap:wrap}.booking-trans-offer,.booking-wisata-offer{padding:14px}.wisata-detail-actions .btn{width:100%}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* Optional partner choices, distinct from the hotel total. */
+.partner-interests{max-width:520px;margin:24px auto;padding:18px;text-align:left;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.partner-interests h3{font-family:var(--display);font-size:1.35rem;margin:0 0 8px}
+.partner-interests h4{font-size:.94rem;margin:18px 0 10px}
+.partner-interests p{font-size:.84rem;line-height:1.5}
+.partner-interests [data-rental-link]{margin:10px 0}
+.partner-interests [data-save-interests]{width:100%;margin-top:16px}
+.partner-interests .booking-wisata-item{justify-content:space-between;align-items:center;flex-wrap:wrap}
+.interest-check{display:flex;align-items:center;gap:9px;font-size:.85rem;cursor:pointer;min-width:0}
+.interest-check input{width:18px;height:18px;accent-color:var(--brand);flex:none}
+.rental-picker .field{min-width:0}
+.rental-picker select{width:100%;min-width:0}
+.rental-picker [hidden]{display:none!important}
+#preBookingRental summary{font-weight:700;cursor:pointer;color:var(--brand)}
+#preBookingRental[open] summary{margin-bottom:10px}
+@media(max-width:580px){.partner-interests{padding:13px}.partner-interests .row2,.rental-picker .row2{grid-template-columns:1fr}.partner-interests .btn{white-space:normal}.partner-interests .booking-wisata-item{align-items:flex-start}}
