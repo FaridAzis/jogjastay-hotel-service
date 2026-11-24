@@ -1,0 +1,161 @@
+{
+  "source": "FaridAzis/jogjatrans-service/crs-vocabulary.json",
+  "commit": "d40b68ba5818281ce0de757642ea99e821d0f291",
+  "version": "0.1.1",
+  "regions": [
+    {
+      "conceptId": "diy:kota-yogyakarta",
+      "label": "Kota Yogyakarta",
+      "administrativeType": "city",
+      "providerRepresentation": {
+        "hotel": "Kota Yogyakarta",
+        "transport": "Kota Yogyakarta",
+        "wisata": "kota-yogyakarta",
+        "itinerary": "Kota Yogyakarta"
+      },
+      "aliases": [
+        "kota jogja",
+        "kota yogya",
+        "yogyakarta city",
+        "kota yogyakarta"
+      ]
+    },
+    {
+      "conceptId": "diy:kabupaten-sleman",
+      "label": "Sleman",
+      "administrativeType": "regency",
+      "providerRepresentation": {
+        "hotel": "Sleman",
+        "transport": "Sleman",
+        "wisata": "kabupaten-sleman",
+        "itinerary": "Sleman"
+      },
+      "aliases": [
+        "kabupaten sleman",
+        "kab sleman",
+        "kab. sleman",
+        "sleman"
+      ]
+    },
+    {
+      "conceptId": "diy:kabupaten-bantul",
+      "label": "Bantul",
+      "administrativeType": "regency",
+      "providerRepresentation": {
+        "hotel": "Bantul",
+        "transport": "Bantul",
+        "wisata": "kabupaten-bantul",
+        "itinerary": "Bantul"
+      },
+      "aliases": [
+        "kabupaten bantul",
+        "kab bantul",
+        "kab. bantul",
+        "bantul"
+      ]
+    },
+    {
+      "conceptId": "diy:kabupaten-gunungkidul",
+      "label": "Gunungkidul",
+      "administrativeType": "regency",
+      "providerRepresentation": {
+        "hotel": "Gunungkidul",
+        "transport": "Gunungkidul",
+        "wisata": "kabupaten-gunungkidul",
+        "itinerary": "Gunungkidul"
+      },
+      "aliases": [
+        "kabupaten gunung kidul",
+        "kabupaten gunungkidul",
+        "gunung kidul",
+        "gunungkidul",
+        "kab. gunung kidul"
+      ]
+    },
+    {
+      "conceptId": "diy:kabupaten-kulon-progo",
+      "label": "Kulon Progo",
+      "administrativeType": "regency",
+      "providerRepresentation": {
+        "hotel": "Kulon Progo",
+        "transport": "Kulon Progo",
+        "wisata": "kabupaten-kulon-progo",
+        "itinerary": "Kulon Progo"
+      },
+      "aliases": [
+        "kabupaten kulon progo",
+        "kabupaten kulonprogo",
+        "kulonprogo",
+        "kulon progo",
+        "kab. kulon progo"
+      ]
+    }
+  ],
+  "statusMappings": {
+    "reservationState": {
+      "values": {
+        "requested": "Permintaan tercatat, belum dikonfirmasi penyedia/staf",
+        "in_review": "Sedang diproses staf penyedia",
+        "awaiting_payment": "Menunggu pembayaran",
+        "reserved": "Reservasi sah menurut provider",
+        "in_progress": "Layanan sedang berjalan (mis. tamu sudah check-in)",
+        "completed": "Layanan selesai",
+        "cancelled": "Dibatalkan",
+        "refunded": "Dikembalikan dana",
+        "expired": "Kedaluwarsa",
+        "unknown": "Respons tidak dapat dipetakan; jangan di-retry tanpa audit"
+      },
+      "hotel": {
+        "confirmed": "reserved",
+        "checked_in": "in_progress",
+        "checked_out": "completed",
+        "cancelled": "cancelled"
+      },
+      "wisata": {
+        "PENDING": "awaiting_payment",
+        "PAID": "reserved",
+        "REFUNDED": "refunded",
+        "EXPIRED": "expired"
+      },
+      "transport": {
+        "recorded": "requested",
+        "contacted": "in_review",
+        "confirmed": "reserved",
+        "cancelled": "cancelled"
+      }
+    },
+    "paymentState": {
+      "values": [
+        "unpaid",
+        "paid",
+        "refunded",
+        "partially_refunded",
+        "expired",
+        "not_applicable"
+      ],
+      "hotel": {
+        "unpaid": "unpaid",
+        "paid": "paid",
+        "refunded": "refunded",
+        "partially_refunded": "partially_refunded"
+      },
+      "wisata": {
+        "PENDING": "unpaid",
+        "PAID": "paid",
+        "REFUNDED": "refunded",
+        "EXPIRED": "expired"
+      },
+      "transport": {
+        "*": "not_applicable"
+      },
+      "transportTrip": {
+        "*": "not_applicable"
+      },
+      "vehicleRental": {
+        "unpaid": "unpaid",
+        "paid": "paid"
+      }
+    },
+    "aggregatorNote": "Itinerary (main.go statusCanonical) memetakan PAID -> CONFIRMED dan tidak mengenal recorded/contacted (jatuh ke UNKNOWN). Selaraskan dengan tabel ini saat adapter Transport ditambahkan: reservasi 'reserved' = CONFIRMED, 'requested'/'in_review'/'awaiting_payment' = PENDING. PaymentState HARUS dipetakan berdasarkan entityType: transport_trip tetap not_applicable; vehicle_rental unpaid/paid adalah status penerimaan dana yang dicatat staf, bukan pembayaran gateway."
+  }
+}
