@@ -90,7 +90,7 @@ try{
   assert.equal(await from.inputValue(),d1);
   assert.equal(await to.inputValue(),d2);
   assert.equal(await transport.locator('#bookingForm [name=withDriver]').inputValue(),'true');
-  assert.match(await transport.locator('.summary-panel h2').innerText(),new RegExp(vehicle.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+  assert.equal((await transport.locator('.summary-panel h2').innerText()).trim(),vehicle.name);
   await transport.screenshot({path:'hotel-live-transport.png'}).catch(()=>{});
   assert.equal(bookingPosts,1);
   assert.equal(unexpectedWrites,0);
