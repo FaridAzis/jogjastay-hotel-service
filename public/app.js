@@ -44,7 +44,8 @@ const ICON = {
   check: '<svg viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
 };
-const PAY_LABEL = { unpaid: 'Belum diproses', paid: 'Tercatat untuk pengujian', refunded: 'Pengembalian tercatat', partially_refunded: 'Pengembalian sebagian tercatat' };
+const PAY_LABEL = { unpaid: 'Belum dibayar', paid: 'Pembayaran tercatat', refunded: 'Pengembalian tercatat', partially_refunded: 'Pengembalian sebagian tercatat' };
+const PAYMENT_METHOD_LABEL={tunai:'Tunai',transfer:'Transfer bank',qris:'QRIS',kartu:'Kartu', 'e-wallet':'Dompet digital'};
 
 const state = { rooms: [], hotels: [], type: '', hotel: '', area: '', priceMin: 0, priceMax: 0, checkIn: '', checkOut: '', guests: 2 };
 
@@ -548,13 +549,15 @@ function openBooking(r) {
         <form class="form" id="bookForm" novalidate>
           <label class="field"><span>Nama lengkap tamu *</span><input name="guestName" required placeholder="Budi Santoso" autocomplete="name"></label>
           <div class="row2">
-            <label class="field"><span>Email</span><input name="guestEmail" type="email" placeholder="opsional" autocomplete="email"></label>
+            <label class="field"><span>Email tamu *</span><input name="guestEmail" type="email" required maxlength="255" placeholder="nama@email.com" autocomplete="email"></label>
             <label class="field"><span>No. HP</span><input name="guestPhone" type="tel" placeholder="opsional" autocomplete="tel"></label>
           </div>
           <label class="field"><span>Jumlah tamu</span>
             <select name="guests">${Array.from({ length: r.capacity }, (_, i) => i + 1).map((n) =>
               `<option value="${n}" ${n === Math.min(state.guests, r.capacity) ? 'selected' : ''}>${n} orang</option>`).join('')}</select>
           </label>
+          <label class="field"><span>Rencana pembayaran</span><select name="paymentMethod" required><option value="">Pilih metode</option><option value="tunai">Tunai</option><option value="transfer">Transfer bank</option><option value="qris">QRIS</option></select></label>
+          <p class="hint">Metode ini hanya dicatat. Staf mengonfirmasi pembayaran; tidak ada transfer uang melalui website.</p>
           <section class="booking-addon" aria-label="Rencana wisata tambahan">
             <span class="kicker">Pilihan tambahan</span>
             <h3>Rencana wisata (opsional)</h3>
@@ -679,6 +682,7 @@ function openBooking(r) {
     renderAddonSummary();
   });
 
+  let lastBookingBody='', bookingKey='';
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = form.guestName.value.trim();
@@ -688,11 +692,13 @@ function openBooking(r) {
     const stay = {checkIn:state.checkIn,checkOut:state.checkOut};
     const btn = $('#bookBtn'); btn.disabled = true; btn.textContent = 'Memproses…'; $('#bookErr').textContent = '';
     try {
-      const res = await api('/hotel-bookings', { method: 'POST', body: JSON.stringify({
-        hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value, guestPhone: form.guestPhone.value,
-        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut }) });
+      const body=JSON.stringify({
+        hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value.trim(), guestPhone: form.guestPhone.value,
+        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value });
+      if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
+      const res=await api('/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':bookingKey},body});
       store.add(res.bookingId, name, res.accessToken);
-      showSuccess(res, r, name, selectedAddon, stay);
+      showSuccess({...res,paymentMethod:res.paymentMethod||form.paymentMethod.value}, r, name, selectedAddon, stay);
       loadRooms(); renderRecent();
     } catch (err) {
       $('#bookErr').textContent = err.message;
@@ -708,7 +714,8 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
     <div class="success">
       <div class="check">${ICON.check}</div>
       <h2>Reservasi kamar tercatat</h2>
-      <p>Simpan kode booking dan kode akses untuk membuka reservasi. Tidak ada tagihan atau pembayaran sungguhan.</p>
+      <p>Simpan kode booking dan kode akses untuk membuka reservasi. Tidak ada pembayaran sungguhan.</p>
+      <p class="hint" role="status" id="bookingEmailStatus">${res.emailStatus==='accepted'?'Email konfirmasi telah diterima layanan pengiriman. Periksa kotak masuk atau spam.':res.emailStatus==='failed'?'Reservasi tetap berhasil, tetapi email belum dapat dikirim. Simpan kode di bawah.':res.emailStatus==='not_configured'?'Pengiriman email belum aktif. Simpan kode di bawah.':'Status email belum dapat dikonfirmasi. Simpan kode di bawah.'}</p>
       <div class="code-box"><b>${esc(res.bookingId)}</b><button class="copy" id="copyCode">Salin</button></div>
       <div class="hint" style="margin:12px 0">Kode akses privat — jangan bagikan kepada orang lain.</div>
       <div class="code-box" style="overflow-wrap:anywhere"><small>${esc(res.accessToken || 'Tidak tersedia untuk booking partner')}</small><button class="copy" id="copyAccessCode">Salin kode akses</button></div>
@@ -716,6 +723,8 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
         <div><span>Tamu</span><b>${esc(name)}</b></div>
         <div><span>Kamar</span><b>${esc(r.roomType)} · ${esc(r.hotelName)}</b></div>
         <div><span>Menginap</span><b>${fmtDate(stay.checkIn)} – ${fmtDate(stay.checkOut)}</b></div>
+        <div><span>Rencana pembayaran</span><b>${esc(PAYMENT_METHOD_LABEL[res.paymentMethod] || "Belum ditentukan")}</b></div>
+        <div><span>Status pembayaran</span><b>Belum dibayar</b></div>
         <div class="tot"><span>Perkiraan biaya</span><span>${rupiah(res.totalPrice)}</span></div>
       </div>
       ${selectedAddon ? `<div class="booking-added-plan">
@@ -840,7 +849,7 @@ function bookingCard(b) {
     ? `<div><small>Catatan pengembalian</small><div class="amount">${rupiah(b.payment.refundAmount)}</div></div>`
     : b.payment.status === 'paid'
       ? `<div><small>Catatan pembayaran (bukan transaksi)</small><div class="amount">${rupiah(b.payment.paidAmount)}</div></div>`
-      : `<div><small>Perkiraan biaya</small><div class="amount">${rupiah(b.totalPrice)}</div></div>`;
+      : `<div><small>Perkiraan biaya</small><div class="amount">${rupiah(b.totalPrice)}</div><small>${esc(PAYMENT_METHOD_LABEL[b.payment.method] || "Metode belum dipilih")} · Belum dibayar</small></div>`;
   const actions = b.status === 'confirmed' ? `
       
       ${c.allowed ? '<button class="btn btn-ghost" id="actCancel" style="color:var(--bad);border-color:var(--bad)">Batalkan booking</button>' : ''}` : '';

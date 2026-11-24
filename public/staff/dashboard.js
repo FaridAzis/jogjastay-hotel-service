@@ -11,7 +11,7 @@ const fmtDate = (iso) => { if (!iso) return '–'; const [y, m, d] = iso.slice(0
 const fmtTime = (iso) => { if (!iso) return '–'; const d = new Date(iso); return `${fmtDate(d.toLocaleDateString('en-CA'))} ${d.toTimeString().slice(0, 5)}`; };
 const PLACEHOLDER = '/img/room-placeholder.svg';
 
-const STATUS = { confirmed: 'Confirmed', checked_in: 'Menginap', checked_out: 'Selesai', cancelled: 'Dibatalkan' };
+const STATUS = { confirmed: 'Tercatat', checked_in: 'Menginap', checked_out: 'Selesai', cancelled: 'Dibatalkan' };
 const PAY = { unpaid: 'Belum bayar', paid: 'Lunas', refunded: 'Refund penuh', partially_refunded: 'Refund sebagian' };
 const ROLE = { admin: 'Admin', receptionist: 'Resepsionis' };
 const METHODS = ['tunai', 'transfer', 'kartu', 'e-wallet', 'qris'];
@@ -204,7 +204,7 @@ async function loadBookingTable() {
   box.innerHTML = list.length ? `<table><thead><tr><th>Kode</th><th>Tamu</th><th>Kamar</th><th>Menginap</th><th>Status</th><th>Bayar</th><th>Sumber</th><th class="num">Total</th></tr></thead>
     <tbody>${list.map((b) => `<tr data-id="${esc(b.bookingId)}">
       <td><span class="t-main">${esc(b.bookingId)}</span></td>
-      <td><div class="t-main">${esc(b.guestName)}</div><div class="t-sub">${esc(b.guestPhone || b.guestEmail || '–')}</div></td>
+      <td><div class="t-main">${esc(b.guestName)}</div><div class="t-sub">${esc(b.guestEmail || b.guestPhone || '–')}</div></td>
       <td><div class="t-main">${esc(b.roomType)}</div><div class="t-sub">${esc(b.hotelName)}</div></td>
       <td><div class="t-main">${fmtDate(b.checkIn)}</div><div class="t-sub">${b.nights} malam · ${b.guests} tamu</div></td>
       <td>${statusBadge(b.status)}</td><td>${payBadge(b.payment.status)}</td><td>${srcBadge(b.source)}</td>
@@ -213,11 +213,41 @@ async function loadBookingTable() {
   $$('tbody tr', box).forEach((tr) => tr.onclick = () => openBooking(tr.dataset.id));
 }
 
+// Prepare a message for the staff member's mail client, never send automatically.
+function guestEmailDraft(b){
+  const email=String(b.guestEmail||'').trim();
+  if(!/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(email))return '';
+  const subject='JogjaStay — Reservasi '+b.bookingId;
+  const lines=[
+    'Yth. '+b.guestName+',',
+    '',
+    'Berikut informasi reservasi Anda di JogjaStay:',
+    'Kode booking: '+b.bookingId,
+    'Hotel: '+b.hotelName,
+    'Kamar: '+b.roomType,
+    'Check-in: '+b.checkIn,
+    'Check-out: '+b.checkOut,
+    'Perkiraan biaya: '+rupiah(b.totalPrice),
+    'Status reservasi: '+(STATUS[b.status]||b.status),
+    'Status pembayaran: '+(PAY[b.payment.status]||b.payment.status),
+    '',
+    'Reservasi ini merupakan pencatatan akademik, bukan tagihan atau permintaan transfer uang.',
+    'Silakan balas email ini jika ada pertanyaan.',
+    '',
+    'Salam,',
+    'Tim JogjaStay'
+  ];
+  const [local,domain]=email.split('@');
+  return 'mailto:'+encodeURIComponent(local)+'@'+domain+'?subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(lines.join('\r\n'));
+}
+
 async function openBooking(id) {
   const b = await api(`/admin/bookings/${encodeURIComponent(id)}`);
   const c = b.cancellation;
   const btn = (act, label, cls = 'btn-light') => `<button class="btn ${cls}" data-act="${act}">${label}</button>`;
   const acts = [];
+  const mail=guestEmailDraft(b);
+  if(mail)acts.push(`<a class="btn btn-light" data-email-guest href="${esc(mail)}">Hubungi tamu via email</a>`);
   if (b.status === 'confirmed') acts.push(btn('check-in', 'Check-in', 'btn-primary'));
   if (b.status === 'checked_in') acts.push(btn('check-out', 'Check-out', 'btn-ok'));
   if (b.payment.status === 'unpaid' && b.status !== 'cancelled') acts.push(btn('pay', 'Catat pembayaran'));
@@ -244,7 +274,7 @@ async function openBooking(id) {
         <div><small>Check-in</small><b>${fmtDate(b.checkIn)}</b></div><div><small>Check-out</small><b>${fmtDate(b.checkOut)}</b></div>
         <div><small>Lama</small><b>${b.nights} malam</b></div><div><small>Waktu check-in / out</small><b>${b.checkedInAt ? fmtTime(b.checkedInAt) : '–'} / ${b.checkedOutAt ? fmtTime(b.checkedOutAt) : '–'}</b></div></div></div>
       <div><div class="section-label">Pembayaran</div><div class="kv">
-        <div><small>Total</small><b>${rupiah(b.totalPrice)}</b></div><div><small>Dibayar</small><b>${rupiah(b.payment.paidAmount)}${b.payment.method ? ' · ' + esc(b.payment.method) : ''}</b></div>
+        <div><small>Total</small><b>${rupiah(b.totalPrice)}</b></div><div><small>Metode pembayaran</small><b>${esc(b.payment.method || 'Belum dipilih')}</b></div><div><small>Pembayaran tercatat</small><b>${rupiah(b.payment.paidAmount)}</b></div>
         <div><small>Refund</small><b>${rupiah(b.payment.refundAmount)}</b></div><div><small>Waktu bayar</small><b>${fmtTime(b.payment.paidAt)}</b></div></div></div>
       <div><div class="section-label">Riwayat</div><div class="timeline">${b.activity.map((a) => `<div><span></span><div><b>${esc(ACTION_LABEL[a.action] || a.action)}</b>
         <small>${fmtTime(a.at)} · ${esc(a.actor)}${a.detail ? ' · ' + esc(a.detail) : ''}</small></div></div>`).join('') || '<span class="muted">–</span>'}</div></div>
@@ -261,8 +291,8 @@ async function bookingAction(act, b) {
       return done(act === 'check-in' ? 'Check-in berhasil' : 'Check-out berhasil');
     }
   } catch (e) { return toast(e.message, false); }
-  if (act === 'pay') return formModal({ title: 'Catat pembayaran', subtitle: `${esc(b.bookingId)} · tagihan <b>${rupiah(b.totalPrice)}</b>`,
-    fields: [{ name: 'method', label: 'Metode', type: 'select', options: METHODS, value: 'tunai', full: true }], submit: `Terima ${rupiah(b.totalPrice)}`,
+  if (act === 'pay') return formModal({ title: 'Catat pembayaran', subtitle: `${esc(b.bookingId)} · <b>${rupiah(b.totalPrice)}</b><br>Pastikan pencatatan pembayaran benar. Tidak ada transaksi uang melalui aplikasi.`,
+    fields: [{ name: 'method', label: 'Metode', type: 'select', options: METHODS, value: METHODS.includes(b.payment.method)?b.payment.method:'tunai', full: true }], submit: `Konfirmasi pencatatan`,
     onSubmit: async (d) => { await api(`/admin/bookings/${b.bookingId}/payment`, { method: 'POST', body: d }); done('Pembayaran dicatat'); } });
   if (act === 'edit') return formModal({ title: 'Ubah data tamu', subtitle: esc(b.bookingId), fields: [
     { name: 'guestName', label: 'Nama', value: b.guestName, required: true, full: true },

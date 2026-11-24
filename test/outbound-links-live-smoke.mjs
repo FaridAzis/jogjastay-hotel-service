@@ -57,6 +57,8 @@ try{
   await page.locator('#roomGrid [data-book="'+room.roomId+'"]').click();
   await page.locator('#bookForm [name=guestName]').fill('Tamu Uji');
   await page.locator('#bookForm [name=guests]').selectOption('1');
+  await page.locator('#bookForm [name=guestEmail]').fill('test@example.com');
+  await page.locator('#bookForm [name=paymentMethod]').selectOption('transfer');
   await page.locator('#bookBtn').click();
   const t=page.locator('a[data-trans-open]');
   const [transport]=await Promise.all([context.waitForEvent('page'),t.click()]);

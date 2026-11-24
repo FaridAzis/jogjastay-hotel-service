@@ -15,6 +15,8 @@ Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikemb
 - Tautan langsung ke destinasi wisata pilihan, serta pencarian kendaraan JogjaTrans dengan saran tanggal sewa.
 - Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
 - Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
+- Pilihan metode pembayaran tunai, transfer, atau QRIS saat reservasi; metode pilihan disimpan tanpa mengubah status pembayaran menjadi lunas.
+- Konfirmasi email transaksional otomatis setelah reservasi website tersimpan, menggunakan Brevo apabila kredensial pengiriman telah dikonfigurasi. Staf juga dapat membuka draf email sebagai komunikasi tambahan. Kode akses privat tidak disertakan dalam email.
 - REST API untuk konsumen Itinerary dengan autentikasi Bearer dan dukungan idempotensi.
 
 ## Arsitektur
@@ -59,7 +61,9 @@ flowchart LR
 | GET | `/api/v1/hotels/{id}/availability` | Ketersediaan berdasarkan tanggal |
 | GET | `/api/v1/hotels/{id}/recommendations` | Rekomendasi Wisata Jogja |
 | GET | `/api/v1/wisata/destinations/{id}/availability` | Harga dan kuota tiket |
-| GET | `/api/v1/semantic/regions` | Pemetaan semantik wilayah |
+| GET | `/api/v1/semantic` | CRS bersama v0.1.1 (kontrak lintas empat layanan) |
+| GET | `/api/v1/semantic/regions` | Ontologi lokal Hotel–Wisata |
+| GET | `/api/v1/health` | Alias health untuk integrasi |
 | POST | `/api/v1/hotel-bookings` | Buat reservasi |
 | GET/DELETE | `/api/v1/hotel-bookings/{id}` | Detail atau pembatalan dengan autentikasi |
 | POST | `/api/v1/hotel-bookings/{id}/pay` | Pencatatan pembayaran internal |
@@ -112,6 +116,19 @@ npx wrangler deploy --config wrangler.jsonc --keep-vars
 
 GitHub Actions dapat melakukan deploy otomatis pada `main` jika repository memiliki `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID`. Jika belum tersedia, deploy manual dengan akun Cloudflare pemilik Worker. Database dan konfigurasi yang sudah digunakan tetap dipertahankan.
 
+### Aktivasi email konfirmasi
+
+Gunakan akun Brevo yang dikelola tim dan tambahkan alamat pengirim yang sudah diverifikasi. Ikuti persyaratan autentikasi domain penyedia jika diperlukan. Simpan API key dan alamat pengirim sebagai secret pada Worker yang sudah ada, bukan di repository.
+
+```bash
+npx wrangler secret put BREVO_API_KEY
+npx wrangler secret put BOOKING_EMAIL_FROM
+```
+
+Masukkan nilai hanya saat Terminal meminta input. Tidak perlu mengubah database atau melakukan seed ulang. Referensi: [API email transaksional Brevo](https://developers.brevo.com/docs/send-a-transactional-email).
+
+Setelah kode terbaru ter-deploy dan kedua secret tersedia, uji satu reservasi dengan data pengujian dan alamat email milik tim. Periksa status di halaman konfirmasi dan kotak masuk/spam. Tes otomatis menggunakan penyedia tiruan dan tidak mengirim email sungguhan. Pengiriman email hanya dipicu setelah booking website baru berhasil disimpan; retry dengan idempotency key yang sama tidak mengirim ulang. Reservasi partner tetap menggunakan kontrak yang ada.
+
 ## Validasi
 
 ```bash
@@ -132,7 +149,7 @@ Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, me
 - Rekomendasi wisata berdasarkan kabupaten/kota, bukan jarak.
 - Pemesanan tiket melalui backend Hotel tetap dikunci sampai kontrak partner Wisata memenuhi persyaratan. Gunakan tautan ke aplikasi Wisata untuk melanjutkan.
 - Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
-- Pengiriman email otomatis belum diaktifkan. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
+- Konfirmasi email membutuhkan pengirim terverifikasi dan kredensial Brevo. Status `accepted` berarti permintaan diterima penyedia, bukan jaminan email sudah masuk kotak masuk. Gangguan email tidak membatalkan reservasi. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
 
 ## Dokumentasi pendukung
 
@@ -141,3 +158,7 @@ Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, me
 - [Bukti dan checklist pengumpulan](HASIL_QA.md)
 
 Proyek akademik, 2026.
+
+### Konfigurasi Wisata → Stay
+
+Pada Vercel milik tim Wisata, set `HOTEL_API_URL=https://jogjastay-hotel-service.jogjawisata.workers.dev` dan `HOTEL_SEARCH_PATH=/api/v1/hotels`, lalu redeploy. Katalog hotel tidak membutuhkan token; `HOTEL_API_KEY` boleh kosong. Parameter `region=kabupaten-sleman` dan `city=Sleman` diterima sebagai padanan. CRS bersama tersedia melalui `/api/v1/semantic`, sedangkan `/api/v1/semantic/regions` tetap menyajikan ontologi lokal. Status HTTP 503 dari proxy Wisata sebelum konfigurasi tidak membuktikan layanan Hotel gagal.
