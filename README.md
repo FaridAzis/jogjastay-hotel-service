@@ -15,6 +15,8 @@ Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikemb
 - Tautan langsung ke destinasi wisata pilihan, serta pencarian kendaraan JogjaTrans dengan saran tanggal sewa.
 - Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
 - Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
+- Pilihan metode pembayaran tunai, transfer, atau QRIS saat reservasi; metode pilihan disimpan tanpa mengubah status pembayaran menjadi lunas.
+- Staf dapat membuka draf email kepada tamu dari detail reservasi. Email dikirim manual melalui aplikasi email staf; tidak ada pengiriman otomatis atau penyertaan kode akses privat.
 - REST API untuk konsumen Itinerary dengan autentikasi Bearer dan dukungan idempotensi.
 
 ## Arsitektur
@@ -132,7 +134,7 @@ Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, me
 - Rekomendasi wisata berdasarkan kabupaten/kota, bukan jarak.
 - Pemesanan tiket melalui backend Hotel tetap dikunci sampai kontrak partner Wisata memenuhi persyaratan. Gunakan tautan ke aplikasi Wisata untuk melanjutkan.
 - Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
-- Pengiriman email otomatis belum diaktifkan. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
+- Komunikasi email menggunakan draf manual (mailto), bukan SMTP atau pengiriman otomatis. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
 
 ## Dokumentasi pendukung
 
