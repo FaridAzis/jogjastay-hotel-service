@@ -230,3 +230,18 @@ test('partner wisata dengan kontrak PENDING dapat menerima pesanan melalui backe
     assert.equal(posted.external_ref,'JS-idempotencykey123456789');
   }finally{globalThis.fetch=savedFetch;delete env.WISATA_API_BASE_URL;delete env.WISATA_TICKET_BOOKING_READY;delete env.WISATA_PARTNER_TOKEN;}
 });
+
+test('optional payment preference is recorded unpaid and invalid methods rejected',async()=>{
+  const room=(await call('/api/v1/hotels/H01')).data.rooms[0];
+  const body={hotelId:'H01',roomId:room.roomId,guestName:'Uji metode',guestEmail:'test@example.com',guests:1,checkIn:addDays(70),checkOut:addDays(71)};
+  const bad=await call('/api/v1/hotel-bookings','POST',{...body,paymentMethod:'unknown'});
+  assert.equal(bad.status,400);
+  const result=await call('/api/v1/hotel-bookings','POST',{...body,paymentMethod:'transfer'});
+  assert.equal(result.status,201,JSON.stringify(result.data));
+  assert.equal(result.data.paymentMethod,'transfer');
+  assert.equal(result.data.paymentState,'unpaid');
+  const detail=await call('/api/v1/hotel-bookings/'+result.data.bookingId,'GET',undefined,{'X-Booking-Token':result.data.accessToken});
+  assert.equal(detail.data.payment.method,'transfer');
+  assert.equal(detail.data.payment.status,'unpaid');
+  assert.equal(detail.data.payment.paidAmount,0);
+});
