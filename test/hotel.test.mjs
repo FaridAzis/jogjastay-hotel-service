@@ -262,6 +262,9 @@ test('automatic confirmation runs after persisted booking and only once on idemp
       assert.ok(match);
       assert.ok(db.prepare('SELECT id FROM bookings WHERE id=?').get(match[0]),'Booking must already be stored');
       assert.match(payload.textContent,/Belum dibayar/);
+      assert.match(payload.textContent,/Halo Email test/);
+      assert.match(payload.textContent,/Terima kasih/);
+      assert.match(payload.htmlContent,/Terima kasih atas reservasi Anda/);
       assert.doesNotMatch(payload.htmlContent,/mock-only-key|accessToken/);
       sends++;
       return Response.json({messageId:'test-confirmation'},{status:201});
@@ -277,4 +280,22 @@ test('automatic confirmation runs after persisted booking and only once on idemp
     assert.equal(c.status,201);assert.equal(c.data.emailStatus,'failed');
     assert.ok(db.prepare('SELECT id FROM bookings WHERE id=?').get(c.data.bookingId));
   }finally{globalThis.fetch=original;delete env.BREVO_API_KEY;delete env.BOOKING_EMAIL_FROM;}
+});
+
+test('public CRS endpoint serves the exact pinned shared vocabulary and legacy ontology remains',async()=>{
+ const expected=JSON.parse(fs.readFileSync(new URL('../ontology/crs-vocabulary.json',import.meta.url),'utf8'));
+ const response=await call('/api/v1/semantic');
+ assert.equal(response.status,200);assert.equal(response.data.version,'0.1.1');assert.deepEqual(response.data,expected);
+ const local=await call('/api/v1/semantic/regions');assert.equal(local.status,200);
+ const health=await call('/api/v1/health');assert.equal(health.status,200);
+});
+test('Wisata proxy region parameter selects exactly the matching hotel region',async()=>{
+ for(const city of ['Sleman','Bantul','Gunungkidul','Kulon Progo','Kota Yogyakarta']){
+  const slug=city==='Kota Yogyakarta'?'kota-yogyakarta':'kabupaten-'+city.toLowerCase().replaceAll(' ','-');
+  const a=await call('/api/v1/hotels?region='+slug);
+  const b=await call('/api/v1/hotels?city='+encodeURIComponent(city));
+  assert.equal(a.status,200);assert.deepEqual(a.data,b.data);assert.equal(a.data.length,10);assert.ok(a.data.every(h=>h.city===city));
+ }
+ assert.equal((await call('/api/v1/hotels?city=Sleman&region=kabupaten-bantul')).status,400);
+ assert.equal((await call('/api/v1/hotels?region=Jogja')).status,400);
 });
