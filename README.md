@@ -74,7 +74,7 @@ JogjaStay, [JogjaTrans](https://jogjatrans-service.jogjawisata.workers.dev), dan
 
 Spesifikasi endpoint: [OpenAPI JSON](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/openapi.json) · [Dokumentasi API](https://jogjastay-hotel-service.jogjawisata.workers.dev/api/docs). Kontrak konsumen Itinerary: [RENCANA_INTEGRASI.md](RENCANA_INTEGRASI.md).
 
-Cek Reservasi website menggunakan kode booking dan header `X-Booking-Email`; akses partner tetap menggunakan Bearer token. Rincian autentikasi serta konfigurasi layanan ada pada [panduan deployment dan integrasi](DEPLOY_INTEGRASI_VERCEL.md).
+Pembatalan partner mendukung DELETE tanpa body atau reason opsional; idempotency key yang sama dengan payload berbeda ditolak 409. Harga rental integrasi ditandai simulasi dan waktu pengambilan katalog disertakan. Cek Reservasi website menggunakan kode booking dan header `X-Booking-Email`; akses partner tetap menggunakan Bearer token. Rincian autentikasi serta konfigurasi layanan ada pada [panduan deployment dan integrasi](DEPLOY_INTEGRASI_VERCEL.md).
 
 ## Struktur repository
 
@@ -117,6 +117,7 @@ Migrasi 001 untuk tabel pilihan layanan tambahan sudah diterapkan di produksi. L
 npm run check
 npm run check:interop
 node tools/check-crs-catalog-live.mjs
+node tools/check-partner-contract-live.mjs
 npm install --no-save --no-audit --no-fund playwright
 npx playwright install chromium
 node test/deep-link-browser-smoke.mjs
