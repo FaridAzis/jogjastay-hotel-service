@@ -25,6 +25,37 @@ GitHub Actions pada branch `main` dapat gagal pada job `deploy` apabila kredensi
 
 PR #9 ([CI](https://github.com/FaridAzis/jogjastay-hotel-service/actions/runs/45409186786)) lulus; versi `1da33bf` berhasil di-deploy dengan Version ID `ca7134c3-e05d-4bf9-9b18-1e55797ce9b5`. Log `node tools/check-crs-catalog-live.mjs` menunjukkan 50 hotel dan 101 tipe kamar pada kelima wilayah memenuhi CRS v0.1.1 (S5); GET saja, tanpa transaksi.
 
+## Bukti deployment final kontrak partner — 24 November 2026
+
+| Bukti | Hasil |
+| --- | --- |
+| Commit aplikasi | [`223426d`](https://github.com/FaridAzis/jogjastay-hotel-service/commit/223426d15c5c84a1a16ba15a930b23e3429b45d6) |
+| Verifikasi PR #10 | [48/48 tes lulus; browser lulus](https://github.com/FaridAzis/jogjastay-hotel-service/actions/runs/45417113697) |
+| Workflow main | [Verify sukses; deploy CI gagal pada konfigurasi kredensial](https://github.com/FaridAzis/jogjastay-hotel-service/actions/runs/45417445809) |
+| Deployment manual Wrangler | Berhasil, berdasarkan log terminal yang disampaikan pemilik aplikasi |
+| Cloudflare Version ID | `f651a63e-15b0-4499-bae0-6e7573df1448` |
+| CRS live | PASS 50 hotel dan 101 tipe kamar di lima wilayah |
+| Health / autentikasi negatif (GET) | PASS |
+| Availability / kontrak harga | PASS |
+| Metadata dan pemetaan tanggal rental | PASS |
+| Autentikasi partner valid dan booking/cancel lintas aplikasi | SKIP: memerlukan JogjaTrip dan demo terisolasi |
+| JogjaTrans commit `dd9fb21` | [CI, deployment, browser dan CRS live sukses](https://github.com/FaridAzis/jogjatrans-service/actions/runs/45419207312) |
+
+Cuplikan log deployment manual dan verifikasi yang dilaporkan pengembang:
+
+```text
+Deployed jogjastay-hotel-service triggers (2.49 sec)
+Current Version ID: f651a63e-15b0-4499-bae0-6e7573df1448
+PASS S5: 50 hotel dan 101 tipe kamar memenuhi CRS v0.1.1. GET saja; tidak ada transaksi.
+PASS public health and negative partner auth (GET only)
+PASS hotel availability and price contract
+PASS rental quote metadata and date mapping
+SKIP live partner identity and booking/cancel: execute from authorized JogjaTrip server / approved isolated demo.
+PASS read-only provider checks; no production transactions.
+```
+
+Deployment manual menggunakan akun pemilik Worker merupakan jalur alternatif terhadap deployment CI yang belum terkonfigurasi. Kegagalan workflow otomatis tetap dicatat; tidak diubah menjadi PASS. Bukti browser live pada versi final `223426d` masih perlu dikumpulkan melalui `node test/deep-link-live-smoke.mjs` dan `node test/outbound-links-live-smoke.mjs`; tes browser lokal telah lulus. Tidak ada bukti transaksi Saga tiga provider dalam log ini.
+
 ## Penerimaan kontrak PR-S
 
 | ID | Cara pembuktian |
