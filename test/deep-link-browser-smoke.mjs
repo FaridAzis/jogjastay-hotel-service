@@ -59,7 +59,7 @@ try{
     assert.equal((Date.parse(actualOut)-Date.parse(actualIn))/86400000,2);
   }
   await page.goto(base+'/?hotelId=XXX&checkIn='+d1+'&checkOut='+d2,{waitUntil:'domcontentloaded'});
-  await page.locator('#hotelGrid [data-hotel="H-TEST"]').waitFor();
+  await page.locator('#roomGrid [data-book="R-TEST"]').waitFor();
   assert.equal(await page.locator('#hotelFilter').inputValue(),'');
   assert.match(await page.locator('#toast').textContent(),/Hotel pilihan mitra tidak tersedia/);
   assert.equal(writes,0,'Must never create bookings on link arrival');
