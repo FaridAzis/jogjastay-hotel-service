@@ -682,6 +682,7 @@ function openBooking(r) {
     renderAddonSummary();
   });
 
+  let lastBookingBody='', bookingKey='';
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = form.guestName.value.trim();
@@ -691,9 +692,11 @@ function openBooking(r) {
     const stay = {checkIn:state.checkIn,checkOut:state.checkOut};
     const btn = $('#bookBtn'); btn.disabled = true; btn.textContent = 'Memproses…'; $('#bookErr').textContent = '';
     try {
-      const res = await api('/hotel-bookings', { method: 'POST', body: JSON.stringify({
-        hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value, guestPhone: form.guestPhone.value,
-        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value }) });
+      const body=JSON.stringify({
+        hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value.trim(), guestPhone: form.guestPhone.value,
+        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value });
+      if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
+      const res=await api('/hotel-bookings',{method:'POST',headers:{'Idempotency-Key':bookingKey},body});
       store.add(res.bookingId, name, res.accessToken);
       showSuccess({...res,paymentMethod:res.paymentMethod||form.paymentMethod.value}, r, name, selectedAddon, stay);
       loadRooms(); renderRecent();
@@ -711,7 +714,8 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
     <div class="success">
       <div class="check">${ICON.check}</div>
       <h2>Reservasi kamar tercatat</h2>
-      <p>Simpan kode booking dan kode akses untuk membuka reservasi. Staf dapat menghubungi email yang kamu masukkan. Tidak ada pembayaran sungguhan.</p>
+      <p>Simpan kode booking dan kode akses untuk membuka reservasi. Tidak ada pembayaran sungguhan.</p>
+      <p class="hint" role="status" id="bookingEmailStatus">${res.emailStatus==='accepted'?'Email konfirmasi telah diterima layanan pengiriman. Periksa kotak masuk atau spam.':res.emailStatus==='failed'?'Reservasi tetap berhasil, tetapi email belum dapat dikirim. Simpan kode di bawah.':res.emailStatus==='not_configured'?'Pengiriman email belum aktif. Simpan kode di bawah.':'Status email belum dapat dikonfirmasi. Simpan kode di bawah.'}</p>
       <div class="code-box"><b>${esc(res.bookingId)}</b><button class="copy" id="copyCode">Salin</button></div>
       <div class="hint" style="margin:12px 0">Kode akses privat — jangan bagikan kepada orang lain.</div>
       <div class="code-box" style="overflow-wrap:anywhere"><small>${esc(res.accessToken || 'Tidak tersedia untuk booking partner')}</small><button class="copy" id="copyAccessCode">Salin kode akses</button></div>
