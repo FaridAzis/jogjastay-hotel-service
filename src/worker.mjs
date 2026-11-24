@@ -1,4 +1,5 @@
 import {semanticDescription} from './semantic.mjs';
+import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
@@ -148,11 +149,15 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const rows=await all(db,'SELECT city,COUNT(*) n FROM hotels GROUP BY city');const map=new Map(rows.map(x=>[x.city,x.n]));return json(REGIONS.map(name=>({name,hotelCount:map.get(name)||0})));
   }
   if(method==='GET'&&path==='/hotels'){
-    const city=q.get('city')?normRegion(q.get('city')):null;if(q.get('city')&&!city)fail(400,'INVALID_REGION','Wilayah DIY tidak dikenal');
+    const cityArg=q.get('city'),regionArg=q.get('region');
+    const city=cityArg?normRegion(cityArg):regionArg?normRegion(regionArg):null;
+    if((cityArg||regionArg)&&!city || (regionArg&&!normRegion(regionArg)) || (cityArg&&regionArg&&normRegion(cityArg)!==normRegion(regionArg)))fail(400,'INVALID_REGION','Wilayah DIY tidak dikenal atau tidak sesuai');
     return json((await all(db,city?'SELECT * FROM hotels WHERE city=? ORDER BY id':'SELECT * FROM hotels ORDER BY id',...(city?[city]:[]))).map(toHotel));
   }
   if(method==='GET'&&path==='/rooms'){
-    const city=q.get('city')?normRegion(q.get('city')):null;if(q.get('city')&&!city)fail(400,'INVALID_REGION','Wilayah DIY tidak dikenal');
+    const cityArg=q.get('city'),regionArg=q.get('region');
+    const city=cityArg?normRegion(cityArg):regionArg?normRegion(regionArg):null;
+    if((cityArg||regionArg)&&!city || (regionArg&&!normRegion(regionArg)) || (cityArg&&regionArg&&normRegion(cityArg)!==normRegion(regionArg)))fail(400,'INVALID_REGION','Wilayah DIY tidak dikenal atau tidak sesuai');
     const rows=await all(db,`SELECT r.*,h.name AS hotel_name,h.area AS hotel_area,h.rating AS hotel_rating,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id ${city?'WHERE h.city=?':''} ORDER BY r.hotel_id,r.price_per_night`,...(city?[city]:[]));
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
@@ -241,7 +246,7 @@ async function handlePartner(req,env,method,path,q,partner){needPartner(partner)
   if(method==='GET'&&path==='/bookings'){const copy=new URLSearchParams(q);copy.set('source',partner.name);return json(await searchBookings(env.DB,copy));}
   fail(404,'NOT_FOUND','Endpoint partner tidak ditemukan');
 }
-function simpleOpenapi(){return {openapi:'3.0.3',info:{title:'JogjaStay Hotel Service',version:'2.0.0',description:'API interoperabilitas untuk simulasi akademik'},servers:[{url:'/api/v1'}],paths:{'/regions':{get:{summary:'Lima wilayah DIY',responses:{200:{description:'OK'}}}},'/hotels':{get:{summary:'Daftar hotel, filter city',parameters:[{name:'city',in:'query',schema:{type:'string'}}],responses:{200:{description:'OK'}}}},'/hotels/{id}':{get:{summary:'Detail hotel',responses:{200:{description:'OK'}}}},'/rooms':{get:{summary:'Katalog kamar',responses:{200:{description:'OK'}}}},'/hotel-bookings':{post:{summary:'Buat reservasi demo',responses:{201:{description:'Booking dibuat'}}}},'/hotel-bookings/{id}':{get:{summary:'Detail booking dengan X-Booking-Token atau Bearer partner',responses:{200:{description:'OK'}}},delete:{summary:'Batalkan booking',responses:{200:{description:'OK'}}}},'/hotel-bookings/{id}/pay':{post:{summary:'Catat pembayaran simulasi',responses:{200:{description:'OK'}}}},'/hotels/{id}/recommendations':{get:{summary:'Rekomendasi langsung dari API Wisata',responses:{200:{description:'OK'},503:{description:'API Wisata belum dikonfigurasi'}}}},'/partner/bookings':{get:{security:[{bearerAuth:[]}],summary:'Daftar booking milik partner',responses:{200:{description:'OK'}}}}},components:{securitySchemes:{bearerAuth:{type:'http',scheme:'bearer'}}}};}
+function simpleOpenapi(){return {openapi:'3.0.3',info:{title:'JogjaStay Hotel Service',version:'2.0.0',description:'API interoperabilitas untuk simulasi akademik'},servers:[{url:'/api/v1'}],paths:{'/semantic':{get:{summary:'Kamus CRS bersama v0.1.1',responses:{200:{description:'OK'}}}},'/health':{get:{summary:'Status layanan',responses:{200:{description:'OK'}}}},'/regions':{get:{summary:'Lima wilayah DIY',responses:{200:{description:'OK'}}}},'/hotels':{get:{summary:'Daftar hotel, filter city',parameters:[{name:'city',in:'query',schema:{type:'string'}}],responses:{200:{description:'OK'}}}},'/hotels/{id}':{get:{summary:'Detail hotel',responses:{200:{description:'OK'}}}},'/rooms':{get:{summary:'Katalog kamar',responses:{200:{description:'OK'}}}},'/hotel-bookings':{post:{summary:'Buat reservasi demo',responses:{201:{description:'Booking dibuat'}}}},'/hotel-bookings/{id}':{get:{summary:'Detail booking dengan X-Booking-Token atau Bearer partner',responses:{200:{description:'OK'}}},delete:{summary:'Batalkan booking',responses:{200:{description:'OK'}}}},'/hotel-bookings/{id}/pay':{post:{summary:'Catat pembayaran simulasi',responses:{200:{description:'OK'}}}},'/hotels/{id}/recommendations':{get:{summary:'Rekomendasi langsung dari API Wisata',responses:{200:{description:'OK'},503:{description:'API Wisata belum dikonfigurasi'}}}},'/partner/bookings':{get:{security:[{bearerAuth:[]}],summary:'Daftar booking milik partner',responses:{200:{description:'OK'}}}}},components:{securitySchemes:{bearerAuth:{type:'http',scheme:'bearer'}}}};}
 async function adminStats(db){
   const now=today(), n=async(sql,...p)=>(await one(db,sql,...p))?.n||0;
   const totalUnits=await n('SELECT COALESCE(SUM(total_units),0) n FROM rooms');
@@ -326,10 +331,11 @@ export default {
       return withHeaders(new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, Authorization, X-API-Key, X-Booking-Token, Idempotency-Key','Access-Control-Allow-Methods':'GET,POST,PATCH,PUT,DELETE,OPTIONS','Vary':'Origin'}}),req,env);
     }
     if(['POST','PUT','PATCH','DELETE'].includes(method)&&!hasOrigin(req))fail(403,'INVALID_ORIGIN','Permintaan lintas situs ditolak');
-    if(method==='GET'&&pathname==='/health'){
+    if(method==='GET'&&['/health','/api/v1/health'].includes(pathname)){
       const row=await one(env.DB,'SELECT COUNT(*) n FROM hotels');return withHeaders(json({status:'ok',service:'hotel-service',database:'D1',hotels:row.n}),req,env);
     }
     if(method==='GET'&&pathname==='/api/docs')return withHeaders(await respondAsset(env,req,'/docs'),req,env);
+    if(method==='GET'&&pathname==='/api/v1/semantic')return withHeaders(json(sharedCRS),req,env);
     if(method==='GET'&&pathname==='/api/v1/semantic/regions')return withHeaders(json(semanticDescription),req,env);
     if(method==='GET'&&pathname==='/api/openapi.json')return withHeaders(json(simpleOpenapi()),req,env);
     if(method==='GET'&&pathname==='/api/v1')return withHeaders(json({service:'hotel-service',version:'v1',docs:'/api/docs',openapi:'/api/openapi.json',endpoints:['/regions','/hotels','/rooms','/hotel-bookings','/partner/bookings','/hotels/{id}/recommendations','/auth/login','/admin/*']}),req,env);
