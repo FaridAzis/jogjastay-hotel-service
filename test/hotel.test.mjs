@@ -245,3 +245,36 @@ test('optional payment preference is recorded unpaid and invalid methods rejecte
   assert.equal(detail.data.payment.status,'unpaid');
   assert.equal(detail.data.payment.paidAmount,0);
 });
+
+test('automatic confirmation runs after persisted booking and only once on idempotent retry',async()=>{
+  const room=(await call('/api/v1/hotels/H01')).data.rooms[0];
+  const body={hotelId:'H01',roomId:room.roomId,guestName:'Email test',guestEmail:'test@example.com',guests:1,checkIn:addDays(75),checkOut:addDays(76),paymentMethod:'transfer'};
+  const original=globalThis.fetch;
+  env.BREVO_API_KEY='mock-only-key';env.BOOKING_EMAIL_FROM='sender@example.com';
+  let sends=0;
+  try{
+    globalThis.fetch=async(url,options)=>{
+      assert.equal(url,'https://api.brevo.com/v3/smtp/email');
+      assert.equal(options.headers['api-key'],'mock-only-key');
+      const payload=JSON.parse(options.body);
+      assert.equal(payload.to[0].email,'test@example.com');
+      const match=payload.subject.match(/HB-[A-Z0-9]+/);
+      assert.ok(match);
+      assert.ok(db.prepare('SELECT id FROM bookings WHERE id=?').get(match[0]),'Booking must already be stored');
+      assert.match(payload.textContent,/Belum dibayar/);
+      assert.doesNotMatch(payload.htmlContent,/mock-only-key|accessToken/);
+      sends++;
+      return Response.json({messageId:'test-confirmation'},{status:201});
+    };
+    const h={'Idempotency-Key':'email-confirmation-test-001'};
+    const a=await call('/api/v1/hotel-bookings','POST',body,h);
+    assert.equal(a.status,201,JSON.stringify(a.data));assert.equal(a.data.emailStatus,'accepted');
+    const b=await call('/api/v1/hotel-bookings','POST',body,h);
+    assert.equal(b.status,200);assert.equal(b.data.bookingId,a.data.bookingId);assert.equal(b.data.emailStatus,'accepted');
+    assert.equal(sends,1);
+    globalThis.fetch=async()=>Response.json({code:'provider-error'},{status:503});
+    const c=await call('/api/v1/hotel-bookings','POST',{...body,checkIn:addDays(78),checkOut:addDays(79)},{'Idempotency-Key':'email-confirmation-failure-001'});
+    assert.equal(c.status,201);assert.equal(c.data.emailStatus,'failed');
+    assert.ok(db.prepare('SELECT id FROM bookings WHERE id=?').get(c.data.bookingId));
+  }finally{globalThis.fetch=original;delete env.BREVO_API_KEY;delete env.BOOKING_EMAIL_FROM;}
+});
