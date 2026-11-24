@@ -12,7 +12,8 @@ Layanan pencarian dan reservasi penginapan di Daerah Istimewa Yogyakarta. Dikemb
 - Pencarian berdasarkan tanggal menginap, jumlah tamu, wilayah, tipe kamar, dan harga.
 - Reservasi kamar dengan pengecekan kapasitas dan stok; pengelolaan reservasi menggunakan kode booking dan kode akses privat.
 - Rekomendasi wisata berdasarkan wilayah hotel dan pengecekan harga serta kuota tiket melalui API Wisata Jogja.
-- Tautan langsung ke destinasi wisata pilihan, serta pencarian kendaraan JogjaTrans dengan saran tanggal sewa.
+- Layanan tambahan: pilih satu kendaraan (mobil/motor, dengan sopir bila tersedia) dan maksimal tiga destinasi wisata. Katalog diambil dari penyedia; pilihan tersimpan dapat dibuka kembali di Cek Reservasi.
+- Tautan langsung ke reservasi kendaraan pilihan beserta tanggal dan jenis layanan, serta detail destinasi wisata.
 - Penerimaan tautan dari JogjaTrans untuk memilih hotel dan mengisi tanggal menginap.
 - Dashboard staf untuk katalog, reservasi, check-in/check-out, pencatatan pembayaran, dan akses partner.
 - Pilihan metode pembayaran tunai, transfer, atau QRIS saat reservasi; metode pilihan disimpan tanpa mengubah status pembayaran menjadi lunas.
@@ -43,7 +44,7 @@ flowchart LR
     I[Itinerary] -->|API partner| H
 ```
 
-**Koreografi:** layanan hotel, wisata, dan rental tetap mandiri. JogjaStay mengambil rekomendasi melalui API Wisata dan meneruskan konteks publik ke aplikasi mitra. Membuka tautan tidak membuat reservasi di aplikasi tujuan. Pilihan wisata dari formulir kamar hanya rencana, bukan pembelian tiket.
+**Koreografi:** layanan hotel, wisata, dan rental tetap mandiri. JogjaStay mengambil rekomendasi melalui API Wisata dan meneruskan konteks publik ke aplikasi mitra. Membuka tautan tidak membuat reservasi di aplikasi tujuan. Pilihan rental dan wisata hanya rencana yang disimpan terpisah. Pengguna memilih sebelum atau sesudah reservasi kamar lalu menekan Simpan pilihan. Harga kamar tidak berubah; harga dan stok mitra dihitung ulang oleh penyedia. Tidak ada bundling atau transaksi lintas penyedia.
 
 **Orkestrasi:** Itinerary mengelola alur perjalanan lintas layanan sebagai aplikasi tersendiri. JogjaStay menyediakan kontrak reservasi partner, tetapi tidak menjalankan transaksi gabungan milik Itinerary.
 
@@ -60,6 +61,8 @@ flowchart LR
 | GET | `/api/v1/rooms` | Katalog dan ketersediaan kamar |
 | GET | `/api/v1/hotels/{id}/availability` | Ketersediaan berdasarkan tanggal |
 | GET | `/api/v1/hotels/{id}/recommendations` | Rekomendasi Wisata Jogja |
+| GET | `/api/v1/integrations/rentals` | Katalog JogjaTrans berdasarkan tanggal, jenis kendaraan dan sopir |
+| GET/POST | `/api/v1/hotel-bookings/{id}/interests` | Baca/simpan pilihan opsional dengan X-Booking-Token |
 | GET | `/api/v1/wisata/destinations/{id}/availability` | Harga dan kuota tiket |
 | GET | `/api/v1/semantic` | CRS bersama v0.1.1 (kontrak lintas empat layanan) |
 | GET | `/api/v1/semantic/regions` | Ontologi lokal Hotel–Wisata |
@@ -111,10 +114,11 @@ Jangan menerapkan seed ke database produksi saat memperbarui aplikasi.
 Deployment kode produksi:
 
 ```bash
+npx wrangler d1 execute jogjastay-db --remote --file=db/migrations/001_partner_interests.sql
 npx wrangler deploy --config wrangler.jsonc --keep-vars
 ```
 
-GitHub Actions dapat melakukan deploy otomatis pada `main` jika repository memiliki `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID`. Jika belum tersedia, deploy manual dengan akun Cloudflare pemilik Worker. Database dan konfigurasi yang sudah digunakan tetap dipertahankan.
+GitHub Actions dapat melakukan deploy otomatis pada `main` jika repository memiliki `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID`. Jika belum tersedia, deploy manual dengan akun Cloudflare pemilik Worker. Database dan konfigurasi yang sudah digunakan tetap dipertahankan. Migrasi 001 hanya membuat tabel pilihan tambahan jika belum ada; jangan jalankan schema atau seed ulang di produksi.
 
 ### Aktivasi email konfirmasi
 
@@ -148,7 +152,7 @@ Tes browser lokal menggunakan server tiruan. Tes live membaca katalog aktual, me
 - Katalog, harga, dan reservasi merupakan data proyek akademik, bukan inventaris resmi penginapan. Pembayaran dan refund hanya pencatatan sistem; jangan transfer uang atau memasukkan data pembayaran sungguhan.
 - Rekomendasi wisata berdasarkan kabupaten/kota, bukan jarak.
 - Pemesanan tiket melalui backend Hotel tetap dikunci sampai kontrak partner Wisata memenuhi persyaratan. Gunakan tautan ke aplikasi Wisata untuk melanjutkan.
-- Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
+- Tanggal kunjungan dan rental merupakan saran berdasarkan periode menginap; rental mencakup hari checkout jika masih dalam batas 30 hari, selain itu berakhir sehari sebelum checkout. Pengguna memeriksa kembali di aplikasi tujuan. Tanggal otomatis di Wisata bergantung pada implementasi penerima.
 - Konfirmasi email membutuhkan pengirim terverifikasi dan kredensial Brevo. Status `accepted` berarti permintaan diterima penyedia, bukan jaminan email sudah masuk kotak masuk. Gangguan email tidak membatalkan reservasi. Sinkronisasi semua repositori dan validasi transaksi gabungan merupakan tugas integrasi tim.
 
 ## Dokumentasi pendukung
