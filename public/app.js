@@ -589,7 +589,7 @@ async function mountPartnerInterests(root,stay,hotelId,bookingId,token,initial=n
   try{saved=await api(endpoint,{headers});}
   catch{if(root.isConnected)note.textContent='Pilihan tersimpan belum dapat dimuat. Coba buka kembali reservasi.';return;}
   if(!root.isConnected)return;
-  const choices=initial||saved;
+  const choices=initial&&(initial.vehicle||initial.wisata?.length)?initial:saved;
   let selectedWisata=new Map((choices.wisata||[]).map(d=>[String(d.id),d]));
   function rentalLink(v){
     const href=transHandoffUrl(stay.checkIn,stay.checkOut,v);
@@ -807,7 +807,7 @@ function openBooking(r) {
     const name = form.guestName.value.trim();
     if (!name) { $('#bookErr').textContent = 'Nama tamu wajib diisi.'; form.guestName.focus(); return; }
     const selectedAddon = addonState.chosen ? { ...addonState.chosen } : null;
-    const selectedVehicle=rentalPicker.get();
+    const selectedVehicle=rentalPicker.ready()?rentalPicker.get():null;
     if (!form.reportValidity()) return;
     const stay = {checkIn:state.checkIn,checkOut:state.checkOut};
     const btn = $('#bookBtn'); btn.disabled = true; btn.textContent = 'Memproses…'; $('#bookErr').textContent = '';
@@ -863,7 +863,7 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#copyAccessCode').onclick = () => navigator.clipboard?.writeText(res.accessToken || '').then(() => toast('Kode akses privat disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, name, true); };
-  mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,res.accessToken,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.wisataId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]});
+  mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,res.accessToken,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]});
 }
 
 // ---------- Manage booking ----------
