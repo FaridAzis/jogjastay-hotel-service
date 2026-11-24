@@ -89,7 +89,7 @@ async function createBooking(req,env,ctx,partner,body,sourceOverride){
     try{
       const hotel=await getHotel(db,hotelId);
       result.emailStatus=await sendBookingConfirmation(env,{
-        bookingId:id,guestEmail:email,hotelName:hotel.name,roomType:room.room_type,
+        bookingId:id,guestName,guestEmail:email,hotelName:hotel.name,roomType:room.room_type,
         checkIn:body.checkIn,checkOut:body.checkOut,guests,totalPrice:result.totalPrice,paymentMethod
       });
     }catch{result.emailStatus='failed';}
