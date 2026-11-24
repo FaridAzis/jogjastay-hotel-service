@@ -75,3 +75,7 @@ Reservasi hotel dan pencatatan pembayaran digunakan sebagai data tugas kuliah. T
 | Produksi | `test/outbound-links-live-smoke.mjs`: navigasi nyata ke detail Wisata dan katalog JogjaTrans, booking Hotel dicegat dan ditiru agar tidak ada penulisan data produksi. |
 
 Hasil pengujian otomatis harus dirujuk dari run GitHub Actions commit yang benar. Deployment manual tidak mengubah hasil workflow yang gagal karena secrets belum dikonfigurasi; catat versi deployment Wrangler dan hasil smoke live secara terpisah. Bukti mock bukan bukti transaksi produksi. Status akses partner dan pengujian orkestrasi tetap memerlukan verifikasi pemilik akun dan tim Itinerary.
+
+## Add-on rental dan wisata
+
+Pilihan opsional diuji melalui katalog tiruan, autentikasi kode akses, penolakan kendaraan habis atau destinasi lintas wilayah, penyimpanan dan pembacaan ulang, serta perhitungan biaya kamar yang tetap. Browser live membuka reservasi kendaraan tertentu dengan tanggal dan pilihan sopir; POST Hotel serta penyimpanan pilihan dicegat dalam pengujian produksi. Migrasi 001 bersifat aditif dan dapat diterapkan ulang. Hasil CI aktual tetap menjadi bukti kelulusan.
