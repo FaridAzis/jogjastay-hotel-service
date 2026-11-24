@@ -3,7 +3,8 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [feat/jogjatrans-deep-links]
+    branches: [main, feat/jogjatrans-deep-links]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -32,3 +33,40 @@ jobs:
           name: hotel-deep-link-browser-failure
           path: hotel-deep-link-failure.png
           if-no-files-found: ignore
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    concurrency:
+      group: jogjastay-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check Cloudflare deployment configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Configure Cloudflare deployment credentials for JogjaStay in GitHub Actions secrets."
+            exit 1
+          fi
+          npx wrangler deploy --dry-run --config wrangler.jsonc
+      - name: Deploy existing Worker (no database migration or seeding)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy --config wrangler.jsonc --keep-vars
+      - name: Install Chromium for live receiver test
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Verify actual live hotel and stay dates
+        run: node test/deep-link-live-smoke.mjs
