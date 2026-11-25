@@ -18,10 +18,11 @@ export function transportInterop(env){
     if(!enabled(env)||!tokenReady(env))fail(503,'TRANSPORT_INTEROP_DISABLED','Reservasi rental langsung belum tersedia.');
     const url=new URL('/api/v1/interop/'+path,ORIGIN);
     if(query)url.search=new URLSearchParams(query).toString();
-    const req=new Request(url,{method,redirect:'error',headers:{Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
     let res,data;
     try{
+      const req=new Request(url.href,{method,redirect:'manual',headers:{Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
       res=env.TRANSPORT_SERVICE?await env.TRANSPORT_SERVICE.fetch(req):await fetch(req);
+      if(res.status>=300&&res.status<400)throw Error('Unexpected redirect');
       if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw Error('invalid type');
       const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('too large');
       data=JSON.parse(raw);if(!asObject(data))throw Error('invalid json');
