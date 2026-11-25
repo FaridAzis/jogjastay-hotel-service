@@ -35,7 +35,7 @@ jobs:
       - name: Build provider locally (no deploy)
         working-directory: transport
         run: |
-          npm ci --no-audit --no-fund
+          npm install --no-audit --no-fund
           worker-build --release
       - name: Run cross-provider checkout against disposable inventory
         shell: bash
