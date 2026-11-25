@@ -66,7 +66,8 @@ function stateFrom(d){return d.reservationState==='reserved'?'RESERVED':(['cance
 async function persistStatus(db,row,d){
   if(!matches(d,row))return row;
   const newState=stateFrom(d);
-  await run(db,"UPDATE booking_interop_groups SET state=?,provider_state=?,voucher_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state IN ('VEHICLE_CONFIRMATION_PENDING','RESERVED','PARTIAL')",newState,d.reservationState,voucher(d)?JSON.stringify(voucher(d)):null,row.id);
+  if(row.state==='RESERVED'&&newState==='VEHICLE_CONFIRMATION_PENDING')return row;
+  await run(db,"UPDATE booking_interop_groups SET state=?,provider_state=?,voucher_json=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state=?",newState,d.reservationState,voucher(d)?JSON.stringify(voucher(d)):null,row.id,row.state);
   return await load(db,row.id);
 }
 export async function rentalForHotel(env,bookingId,{reconcile=true}={}){
@@ -117,7 +118,7 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
   }
   try{
     row=await load(db,id);
-    if(row.state==='RELEASE_PENDING'){await release();fail(409,'ROOM_UNAVAILABLE','Kamar tidak berhasil dipesan; kendaraan telah dilepas.');}
+    if(row.state==='RELEASE_PENDING'){await release();fail(409,row.error_code||'ROOM_UNAVAILABLE','Pesanan belum berhasil; kendaraan telah dilepas.');}
     if(['RELEASED','HOLD_FAILED'].includes(row.state))fail(409,row.error_code||'INTEROP_UNAVAILABLE','Pesanan belum berhasil. Pilih kembali penawaran atau pesan kamar saja.');
     let booking=await lookupHotel(roomKey);
     if(booking){
