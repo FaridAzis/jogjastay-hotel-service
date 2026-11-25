@@ -1,6 +1,7 @@
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
+import {rentalCapability,rentalOffers,bookWithRental,rentalForHotel} from './interop.mjs';
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
  * Database: Cloudflare D1, UI: frontend asli Ai, public/.
@@ -264,6 +265,32 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const rows=await all(db,`SELECT r.*,h.name AS hotel_name,h.area AS hotel_area,h.rating AS hotel_rating,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id ${city?'WHERE h.city=?':''} ORDER BY r.hotel_id,r.price_per_night`,...(city?[city]:[]));
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
+  if(method==='GET'&&path==='/interop/rental/capabilities')return json(await rentalCapability(env));
+  if(method==='GET'&&path==='/interop/rental/offers'){
+    const driver=q.get('withDriver')||'false',type=q.get('type')||'mobil';
+    if(!['true','false'].includes(driver)||!['mobil','motor'].includes(type)||(type==='motor'&&driver==='true'))fail(400,'INVALID_RENTAL_FILTER','Pilihan kendaraan tidak valid');
+    return json(await rentalOffers(env,rentalWindow(q.get('checkIn'),q.get('checkOut')),type,driver==='true'));
+  }
+  if(method==='POST'&&path==='/interop/rental/checkout'){
+    if(partner)fail(403,'FORBIDDEN','Checkout tambahan tersedia untuk pengguna website.');
+    const b=await requireBody(req),h=b.hotel,r=b.rental;
+    if(!h||typeof h!=='object'||Array.isArray(h)||!r||typeof r!=='object'||Array.isArray(r)||r.consent!==true)fail(400,'CONSENT_REQUIRED','Persetujuan pengiriman kontak wajib.');
+    const hotel={hotelId:text(h.hotelId,'hotelId',true,40),roomId:text(h.roomId,'roomId',true,40),guestName:text(h.guestName,'guestName',true,100),guestEmail:text(h.guestEmail,'guestEmail',true,255),guestPhone:text(h.guestPhone,'guestPhone',true,20),guests:natural(h.guests,'guests',1,30),checkIn:h.checkIn,checkOut:h.checkOut,paymentMethod:h.paymentMethod??'',lookupMode:'email'};
+    if(hotel.guestName.length<2||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hotel.guestEmail)||!/^[-+ 0-9]{9,20}$/.test(hotel.guestPhone)||!Number.isSafeInteger(r.expectedTotalPrice)||r.expectedTotalPrice<0)fail(400,'VALIDATION_ERROR','Periksa data tamu, kontak, dan harga penawaran.');
+    const dates=rentalWindow(hotel.checkIn,hotel.checkOut);
+    const rental={offerId:r.offerId,expectedTotalPrice:r.expectedTotalPrice,consent:true};
+    const lookupHotel=async key=>{
+      const stored=await one(db,'SELECT response FROM idempotency_keys WHERE key=?',await hash('website:'+key));
+      return stored?JSON.parse(stored.response):null;
+    };
+    const createHotel=async(body,key)=>{
+      const synthetic=new Request(req.url,{method:'POST',headers:{'Idempotency-Key':key}});
+      const result=await createBooking(synthetic,env,ctx,null,body);
+      return result.json();
+    };
+    const out=await bookWithRental({env,key:req.headers.get('Idempotency-Key'),hotel,rental,dates,lookupHotel,createHotel});
+    return json({...out.booking,rentalInterop:out.interop},201);
+  }
   if(method==='GET'&&path==='/integrations/rentals'){
     const driver=q.get('withDriver')||'false';
     if(!['true','false'].includes(driver))fail(400,'INVALID_RENTAL_FILTER','Pilihan sopir tidak valid');
@@ -306,14 +333,18 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
-  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests))?$/);
+  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
     if(m[2]==='interests'){
       if(partner)fail(403,'BOOKING_ACCESS_DENIED','Pilihan tambahan hanya untuk pemesan website');
       if(method==='GET')return json(await readPartnerInterests(db,id));
       if(method==='POST')return json(await savePartnerInterests(env,b,await requireBody(req)));
     }
-    if(method==='GET'&&!m[2])return json(toBooking(b));
+    if(method==='GET'&&m[2]==='rental-status')return json({rentalInterop:await rentalForHotel(env,id)});
+    if(method==='GET'&&!m[2]){
+      const result=toBooking(b),rentalInterop=await rentalForHotel(env,id);
+      return json(rentalInterop?{...result,rentalInterop}:result);
+    }
     if(method==='POST'&&m[2]==='pay')return json(await payBooking(env,ctx,id,await requireBody(req),actor));
     if(method==='DELETE'&&!m[2])return json(await cancelBooking(env,ctx,id,(await requireBody(req,{allowEmpty:true})).reason||q.get('reason'),actor));
   }
@@ -347,7 +378,7 @@ async function handlePartner(req,env,method,path,q,partner){needPartner(partner)
   if(method==='GET'&&path==='/bookings'){const copy=new URLSearchParams(q);copy.set('source',partner.name);return json(await searchBookings(env.DB,copy));}
   fail(404,'NOT_FOUND','Endpoint partner tidak ditemukan');
 }
-function simpleOpenapi(){return {openapi:'3.0.3',info:{title:'JogjaStay Hotel Service',version:'2.0.0',description:'API interoperabilitas untuk simulasi akademik'},servers:[{url:'/api/v1'}],paths:{'/integrations/rentals':{get:{summary:'Katalog rental JogjaTrans sesuai tanggal menginap',responses:{200:{description:'Pilihan kendaraan'}}}},'/hotel-bookings/{id}/interests':{get:{summary:'Pilihan tambahan dengan kode booking dan email',responses:{200:{description:'Pilihan tersimpan'}}},post:{summary:'Simpan pilihan kendaraan dan wisata tanpa memesan mitra',responses:{200:{description:'Pilihan tersimpan'}}}},'/semantic':{get:{summary:'Kamus CRS bersama v0.1.1',responses:{200:{description:'OK'}}}},'/health':{get:{summary:'Status layanan',responses:{200:{description:'OK'}}}},'/regions':{get:{summary:'Lima wilayah DIY',responses:{200:{description:'OK'}}}},'/hotels':{get:{summary:'Daftar hotel, filter city',parameters:[{name:'city',in:'query',schema:{type:'string'}}],responses:{200:{description:'OK'}}}},'/hotels/{id}':{get:{summary:'Detail hotel',responses:{200:{description:'OK'}}}},'/rooms':{get:{summary:'Katalog kamar',responses:{200:{description:'OK'}}}},'/hotel-bookings':{post:{summary:'Buat reservasi demo',responses:{201:{description:'Booking dibuat'}}}},'/hotel-bookings/{id}':{get:{summary:'Detail booking dengan X-Booking-Email, X-Booking-Token atau Bearer partner',responses:{200:{description:'OK'}}},delete:{summary:'Batalkan booking sesuai ownership dan kebijakan; body reason opsional',responses:{200:{description:'Dibatalkan'},400:{description:'JSON tidak valid'},401:{description:'Token partner tidak valid'},403:{description:'Akses ditolak'},404:{description:'Booking tidak ditemukan'},409:{description:'Tidak dapat dibatalkan'}}}},'/hotel-bookings/{id}/pay':{post:{summary:'Catat pembayaran simulasi',responses:{200:{description:'OK'}}}},'/hotels/{id}/recommendations':{get:{summary:'Rekomendasi langsung dari API Wisata',responses:{200:{description:'OK'},503:{description:'API Wisata belum dikonfigurasi'}}}},'/partner/me':{get:{security:[{bearerAuth:[]}],summary:'Identitas klien partner aktif',responses:{200:{description:'Identitas partner'},401:{description:'Token hilang atau tidak sah'}}}},'/partner/bookings':{get:{security:[{bearerAuth:[]}],summary:'Daftar booking milik partner',responses:{200:{description:'OK'}}}}},components:{securitySchemes:{bearerAuth:{type:'http',scheme:'bearer'}}}};}
+function simpleOpenapi(){return {openapi:'3.0.3',info:{title:'JogjaStay Hotel Service',version:'2.0.0',description:'API interoperabilitas untuk simulasi akademik'},servers:[{url:'/api/v1'}],paths:{'/interop/rental/capabilities':{get:{summary:'Capability reservasi rental melalui backend Hotel',responses:{200:{description:'Kesiapan'}}}},'/interop/rental/offers':{get:{summary:'Penawaran dari provider sesuai periode menginap',responses:{200:{description:'Offers'}}}},'/interop/rental/checkout':{post:{summary:'Hold rental, booking kamar, confirm atau release; consent wajib',responses:{201:{description:'Kamar tercatat dan status rental'},409:{description:'Konflik'},503:{description:'Verifikasi tertunda'}}}},'/hotel-bookings/{id}/rental-status':{get:{summary:'Status rental mitra untuk booking yang terautentikasi',responses:{200:{description:'Status'}}}},'/integrations/rentals':{get:{summary:'Katalog rental JogjaTrans sesuai tanggal menginap',responses:{200:{description:'Pilihan kendaraan'}}}},'/hotel-bookings/{id}/interests':{get:{summary:'Pilihan tambahan dengan kode booking dan email',responses:{200:{description:'Pilihan tersimpan'}}},post:{summary:'Simpan pilihan kendaraan dan wisata tanpa memesan mitra',responses:{200:{description:'Pilihan tersimpan'}}}},'/semantic':{get:{summary:'Kamus CRS bersama v0.1.1',responses:{200:{description:'OK'}}}},'/health':{get:{summary:'Status layanan',responses:{200:{description:'OK'}}}},'/regions':{get:{summary:'Lima wilayah DIY',responses:{200:{description:'OK'}}}},'/hotels':{get:{summary:'Daftar hotel, filter city',parameters:[{name:'city',in:'query',schema:{type:'string'}}],responses:{200:{description:'OK'}}}},'/hotels/{id}':{get:{summary:'Detail hotel',responses:{200:{description:'OK'}}}},'/rooms':{get:{summary:'Katalog kamar',responses:{200:{description:'OK'}}}},'/hotel-bookings':{post:{summary:'Buat reservasi demo',responses:{201:{description:'Booking dibuat'}}}},'/hotel-bookings/{id}':{get:{summary:'Detail booking dengan X-Booking-Email, X-Booking-Token atau Bearer partner',responses:{200:{description:'OK'}}},delete:{summary:'Batalkan booking sesuai ownership dan kebijakan; body reason opsional',responses:{200:{description:'Dibatalkan'},400:{description:'JSON tidak valid'},401:{description:'Token partner tidak valid'},403:{description:'Akses ditolak'},404:{description:'Booking tidak ditemukan'},409:{description:'Tidak dapat dibatalkan'}}}},'/hotel-bookings/{id}/pay':{post:{summary:'Catat pembayaran simulasi',responses:{200:{description:'OK'}}}},'/hotels/{id}/recommendations':{get:{summary:'Rekomendasi langsung dari API Wisata',responses:{200:{description:'OK'},503:{description:'API Wisata belum dikonfigurasi'}}}},'/partner/me':{get:{security:[{bearerAuth:[]}],summary:'Identitas klien partner aktif',responses:{200:{description:'Identitas partner'},401:{description:'Token hilang atau tidak sah'}}}},'/partner/bookings':{get:{security:[{bearerAuth:[]}],summary:'Daftar booking milik partner',responses:{200:{description:'OK'}}}}},components:{securitySchemes:{bearerAuth:{type:'http',scheme:'bearer'}}}};}
 async function adminStats(db){
   const now=today(), n=async(sql,...p)=>(await one(db,sql,...p))?.n||0;
   const totalUnits=await n('SELECT COALESCE(SUM(total_units),0) n FROM rooms');
