@@ -276,7 +276,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const b=await requireBody(req),h=b.hotel,r=b.rental;
     if(!h||typeof h!=='object'||Array.isArray(h)||!r||typeof r!=='object'||Array.isArray(r)||r.consent!==true)fail(400,'CONSENT_REQUIRED','Persetujuan pengiriman kontak wajib.');
     const hotel={hotelId:text(h.hotelId,'hotelId',true,40),roomId:text(h.roomId,'roomId',true,40),guestName:text(h.guestName,'guestName',true,100),guestEmail:text(h.guestEmail,'guestEmail',true,255),guestPhone:text(h.guestPhone,'guestPhone',true,20),guests:natural(h.guests,'guests',1,30),checkIn:h.checkIn,checkOut:h.checkOut,paymentMethod:h.paymentMethod??'',lookupMode:'email'};
-    if(hotel.guestName.length<2||!/^\\S+@\\S+\\.\\S+$/.test(hotel.guestEmail)||!/^[-+ 0-9]{9,20}$/.test(hotel.guestPhone)||!Number.isSafeInteger(r.expectedTotalPrice)||r.expectedTotalPrice<0)fail(400,'VALIDATION_ERROR','Periksa data tamu, kontak, dan harga penawaran.');
+    if(hotel.guestName.length<2||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hotel.guestEmail)||!/^[-+ 0-9]{9,20}$/.test(hotel.guestPhone)||!Number.isSafeInteger(r.expectedTotalPrice)||r.expectedTotalPrice<0)fail(400,'VALIDATION_ERROR','Periksa data tamu, kontak, dan harga penawaran.');
     const dates=rentalWindow(hotel.checkIn,hotel.checkOut);
     const rental={offerId:r.offerId,expectedTotalPrice:r.expectedTotalPrice,consent:true};
     const lookupHotel=async key=>{
