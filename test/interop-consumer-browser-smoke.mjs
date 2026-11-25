@@ -1,0 +1,72 @@
+// Local browser mock: no real provider request, no live booking.
+import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,readFileSync('public/'+x)]));
+const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),d1=day(10),d2=day(12);
+const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
+const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
+let writes=[],ready=true,lose=true;
+const server=createServer(async(req,res)=>{
+ const u=new URL(req.url,'http://localhost'),p=u.pathname;
+ const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
+ const json=(x,s=200)=>reply(JSON.stringify(x),'application/json',s);
+ if(p==='/'||p==='/app.js'||p==='/style.css')return reply(assets[p==='/'?'index.html':p.slice(1)],p==='/'?'text/html':p.endsWith('.js')?'application/javascript':'text/css');
+ if(p==='/api/v1/hotels')return json([hotel]);
+ if(p==='/api/v1/rooms')return json([room]);
+ if(p==='/api/v1/interop/rental/capabilities')return json({enabled:true,bookingAvailable:ready});
+ if(p==='/api/v1/interop/rental/offers')return json({vehicles:[{id:'BRIO',offerId:'OFFER-TEST',name:'Honda Brio',type:'mobil',withDriver:false,startDate:d1,endDate:d2,totalPrice:750000}]});
+ if(p==='/api/v1/hotels/H-TEST/recommendations')return json({destinations:[]});
+ if(p==='/api/v1/hotel-bookings/HB-TEST/interests')return json({vehicle:null,wisata:[]});
+ if(req.method==='POST'){
+  let raw='';for await(const chunk of req)raw+=chunk;
+  writes.push({p,body:JSON.parse(raw),key:req.headers['idempotency-key']});
+  if(p==='/api/v1/interop/rental/checkout'){
+   if(lose){lose=false;return json({code:'HOLD_PENDING',message:'Status belum pasti'},503);}
+   return json({bookingId:'HB-TEST',status:'confirmed',paymentMethod:'transfer',totalPrice:550000,rentalInterop:{provider:'transport',state:'RESERVED',voucher:{bookingId:'RT-TEST',vehicleId:'BRIO',totalPrice:750000}}},201);
+  }
+  if(p==='/api/v1/hotel-bookings')return json({bookingId:'HB-TEST',status:'confirmed',totalPrice:550000,paymentMethod:'transfer'},201);
+ }
+ return reply('','text/plain',404);
+});
+await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const base='http://127.0.0.1:'+server.address().port;
+const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+async function open(){
+ const page=await browser.newPage({locale:'id-ID',timezoneId:'Asia/Jakarta'});
+ await page.route('**/*',r=>r.request().url().startsWith(base)?r.continue():r.abort());
+ await page.goto(base+'/?hotelId=H-TEST&checkIn='+d1+'&checkOut='+d2);
+ await page.locator('[data-book="R-TEST"]').click();
+ await page.fill('#bookForm [name=guestName]','Dummy QA');
+ await page.fill('#bookForm [name=guestEmail]','guest@example.test');
+ await page.fill('#bookForm [name=guestPhone]','0000000000');
+ await page.selectOption('#bookForm [name=paymentMethod]','transfer');
+ return page;
+}
+try{
+ let p=await open();
+ await p.locator('#preBookingRental summary').click();
+ await p.selectOption('#preBookingRental [data-rental-kind]','mobil');
+ await p.selectOption('#preBookingRental [data-rental-model]','BRIO');
+ assert.equal(await p.locator('[name=rentalConsent]').isChecked(),false);
+ await p.click('#bookBtn');
+ await p.getByText('Setujui pengiriman kontak',{exact:false}).waitFor();
+ assert.equal(writes.length,0);
+ await p.locator('[name=rentalConsent]').check();
+ await p.click('#bookBtn');await p.getByText('Gunakan Coba lagi',{exact:false}).waitFor();
+ assert.equal(await p.locator('[name=guestName]').isDisabled(),true);
+ await p.click('#bookBtn');await p.getByText('Reservasi kendaraan tercatat',{exact:true}).waitFor();
+ assert.equal(writes.length,2);
+ assert.equal(writes[0].p,'/api/v1/interop/rental/checkout');assert.deepEqual(writes[0],writes[1]);
+ assert.equal(writes[0].body.rental.consent,true);
+ assert.equal(await p.locator('[data-trans-open]').count(),0);
+ assert.match(await p.locator('.booking-added-plan').innerText(),/RT-TEST/);
+ await p.close();
+ ready=false;p=await open();await p.getByText('Reservasi rental langsung belum tersedia.',{exact:false}).waitFor();
+ assert.equal(await p.locator('#preBookingRental').isHidden(),true);
+ await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
+ await p.close();
+ console.log('PASS consent, provider-offer checkout, same-key UI retry, no duplicate deep link, capability unavailable room-only fallback.');
+}finally{await browser.close();await new Promise(r=>server.close(r));}
