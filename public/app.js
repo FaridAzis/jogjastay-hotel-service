@@ -536,12 +536,12 @@ $('#searchForm').addEventListener('submit', (e) => {
 function rentalPickerMarkup(){
   return '<div class="rental-picker"><div class="row2"><label class="field"><span>Jenis kendaraan</span><select data-rental-kind><option value="">Tidak perlu kendaraan</option><option value="mobil">Mobil</option><option value="motor">Motor</option></select></label><label class="field" data-driver-field hidden><span>Layanan</span><select data-rental-driver><option value="false">Lepas kunci</option><option value="true">Dengan sopir</option></select></label></div><label class="field"><span>Model kendaraan</span><select data-rental-model disabled><option value="">Pilih jenis kendaraan dahulu</option></select></label><p class="hint" data-rental-info role="status">Opsional. Tarif rental simulasi; harga dan ketersediaan diperiksa ulang di JogjaTrans.</p></div>';
 }
-function mountRentalPicker(root,stay,initial=null,onChange=()=>{}){
+function mountRentalPicker(root,stay,initial=null,onChange=()=>{},getInteropMode=()=>false){
   const kind=root.querySelector('[data-rental-kind]'),driver=root.querySelector('[data-rental-driver]'),driverField=root.querySelector('[data-driver-field]'),model=root.querySelector('[data-rental-model]'),info=root.querySelector('[data-rental-info]');
   let vehicles=[],selected=initial,seq=0,loading=false,valid=true;
   function display(){
     if(selected)info.textContent=selected.name+' · '+(selected.withDriver?'Dengan sopir':'Lepas kunci')+' · Estimasi simulasi '+rupiah(selected.totalPrice)+' ('+selected.startDate+' – '+selected.endDate+'). Harga rental terpisah.';
-    else info.textContent=kind.value?'Pilih model kendaraan yang tersedia (tarif simulasi).':'Opsional. Pesan dan bayar kendaraan di JogjaTrans.';
+    else info.textContent=kind.value?'Pilih model kendaraan yang tersedia (tarif simulasi).':getInteropMode()?'Opsional. Reservasi kendaraan langsung melalui JogjaStay; bayar saat pengambilan.':'Opsional. Pesan dan bayar kendaraan di JogjaTrans.';
     onChange(selected);
   }
   async function load(keep=false){
@@ -553,7 +553,7 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{}){
     loading=true;info.textContent='Memuat katalog JogjaTrans…';model.innerHTML='<option value="">Memuat kendaraan…</option>';
     try{
       const q=new URLSearchParams({...stay,type:kind.value,withDriver:driver.value});
-      const data=await api('/integrations/rentals?'+q);
+      const data=await api((getInteropMode()?'/interop/rental/offers?':'/integrations/rentals?')+q);
       if(current!==seq||!root.isConnected)return;
       vehicles=Array.isArray(data.vehicles)?data.vehicles:[];
       model.innerHTML='<option value="">Pilih kendaraan (opsional)</option>'+vehicles.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.name)+' — '+rupiah(v.totalPrice)+'</option>').join('');
@@ -578,10 +578,10 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{}){
   if(initial){kind.value=initial.type;driver.value=String(initial.withDriver);load(true);}
   return {get:()=>selected,ready:()=>!loading&&valid,clear:()=>{kind.value='';load();}};
 }
-function partnerPanelMarkup(){
-  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p><h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div><h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="https://jogjatrip-itinerary.azzahraghania110.workers.dev/" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
+function partnerPanelMarkup(lockRental=false){
+  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p>'+(lockRental?'<p>Reservasi kendaraan terhubung dengan pesanan ini. Statusnya ditampilkan terpisah.</p>':'<h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div>')+'<h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="https://jogjatrip-itinerary.azzahraghania110.workers.dev/" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
 }
-async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=null){
+async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=null,lockRental=false){
   if(!root)return;
   const bundling=root.querySelector('[data-bundling-link]');
   const target=new URL('https://jogjatrip-itinerary.azzahraghania110.workers.dev/');
@@ -599,10 +599,11 @@ async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=n
   const choices=initial&&(initial.vehicle||initial.wisata?.length)?initial:saved;
   let selectedWisata=new Map((choices.wisata||[]).map(d=>[String(d.id),d]));
   function rentalLink(v){
+    if(lockRental||!links)return;
     const href=transHandoffUrl(stay.checkIn,stay.checkOut,v);
     links.innerHTML=href?'<a class="btn btn-light" data-trans-open href="'+esc(href)+'" target="_blank" rel="noopener noreferrer">'+(v?'Lanjut ke '+esc(v.name):'Cari kendaraan di JogjaTrans')+' ↗</a>':'';
   }
-  const rental=mountRentalPicker(root,stay,choices.vehicle,rentalLink);
+  const rental=lockRental?{get:()=>null,ready:()=>true}:mountRentalPicker(root,stay,choices.vehicle,rentalLink);
   rentalLink(choices.vehicle);
   let available=[];
   try{
@@ -682,7 +683,7 @@ function openBooking(r) {
           </label>
           <label class="field"><span>Rencana pembayaran</span><select name="paymentMethod" required><option value="">Pilih metode</option><option value="tunai">Tunai</option><option value="transfer">Transfer bank</option><option value="qris">QRIS</option></select></label>
           <p class="hint">Metode ini hanya dicatat. Staf mengonfirmasi pembayaran; tidak ada transfer uang melalui website.</p>
-          <details class="booking-addon" id="preBookingRental"><summary>Rental kendaraan (opsional)</summary><p>Pilih mobil atau motor. Pemesanan dilakukan di JogjaTrans setelah kamar tercatat.</p>${rentalPickerMarkup()}</details>
+          <details class="booking-addon" id="preBookingRental" hidden><summary>Rental kendaraan (opsional)</summary><p data-rental-flow>Pilih mobil atau motor. Pemesanan dilakukan di JogjaTrans setelah kamar tercatat.</p>${rentalPickerMarkup()}<label class="interest-check" data-rental-consent-wrap hidden><input type="checkbox" name="rentalConsent"><span>Saya setuju nama dan nomor telepon dikirim ke JogjaTrans untuk reservasi kendaraan. Pembayaran kendaraan dilakukan terpisah.</span></label></details><p class="hint" id="rentalCapabilityNote" hidden></p>
           <section class="booking-addon" aria-label="Rencana wisata tambahan">
             <span class="kicker">Pilihan tambahan</span>
             <h3>Rencana wisata (opsional)</h3>
@@ -709,7 +710,22 @@ function openBooking(r) {
     </div>`);
 
   const form = $('#bookForm');
-  const rentalPicker=mountRentalPicker(form.querySelector('#preBookingRental'),{checkIn:state.checkIn,checkOut:state.checkOut});
+  const rentalRoot=form.querySelector('#preBookingRental'),consentWrap=rentalRoot.querySelector('[data-rental-consent-wrap]'),consent=form.elements.rentalConsent;
+  let interopMode=false;
+  const rentalPicker=mountRentalPicker(rentalRoot,{checkIn:state.checkIn,checkOut:state.checkOut},null,v=>{
+    consentWrap.hidden=!(interopMode&&v);
+    if(!v)consent.checked=false;
+  },()=>interopMode);
+  api('/interop/rental/capabilities').then(cap=>{
+    if(!form.isConnected)return;
+    interopMode=cap.enabled===true&&cap.bookingAvailable===true;
+    if(cap.enabled===true&&!interopMode){
+      const note=form.querySelector('#rentalCapabilityNote');note.hidden=false;note.textContent='Reservasi rental langsung belum tersedia. Anda tetap dapat memesan kamar.';
+      return;
+    }
+    rentalRoot.hidden=false;
+    if(interopMode)rentalRoot.querySelector('[data-rental-flow]').textContent='Pilih satu kendaraan yang tersedia. Reservasi kendaraan dikoordinasikan langsung setelah kamar berhasil dipesan; pembayaran tetap terpisah.';
+  }).catch(()=>{if(form.isConnected)rentalRoot.hidden=false;});
 
   const addonState = { destinations: [], quote: null, chosen: null, request: 0 };
   const addonSelect = form.querySelector('#addonDestination');
@@ -807,34 +823,55 @@ function openBooking(r) {
     renderAddonSummary();
   });
 
-  let lastBookingBody='', bookingKey='';
+  let lastBookingBody='', bookingKey='', frozen=null;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const name = form.guestName.value.trim();
-    if (!name) { $('#bookErr').textContent = 'Nama tamu wajib diisi.'; form.guestName.focus(); return; }
-    const selectedAddon = addonState.chosen ? { ...addonState.chosen } : null;
-    const selectedVehicle=rentalPicker.ready()?rentalPicker.get():null;
-    if (!form.reportValidity()) return;
-    const stay = {checkIn:state.checkIn,checkOut:state.checkOut};
-    const btn = $('#bookBtn'); btn.disabled = true; btn.textContent = 'Memproses…'; $('#bookErr').textContent = '';
-    try {
-      const body=JSON.stringify({
-        hotelId: r.hotelId, roomId: r.roomId, guestName: name, guestEmail: form.guestEmail.value.trim(), guestPhone: form.guestPhone.value,
-        guests: +form.guests.value, checkIn: stay.checkIn, checkOut: stay.checkOut, paymentMethod: form.paymentMethod.value, lookupMode:'email' });
+    const btn=$('#bookBtn'),errBox=$('#bookErr');
+    if(btn.disabled)return;
+    if(!frozen){
+      const name=form.guestName.value.trim();
+      if(!name){errBox.textContent='Nama tamu wajib diisi.';form.guestName.focus();return;}
+      if(!form.reportValidity())return;
+      if(!rentalPicker.ready()){errBox.textContent='Tunggu penawaran kendaraan selesai dimuat, atau kosongkan pilihan.';return;}
+      const stay={checkIn:state.checkIn,checkOut:state.checkOut},selectedAddon=addonState.chosen?{...addonState.chosen}:null,selectedVehicle=rentalPicker.get();
+      const hotel={hotelId:r.hotelId,roomId:r.roomId,guestName:name,guestEmail:form.guestEmail.value.trim(),guestPhone:form.guestPhone.value,guests:+form.guests.value,checkIn:stay.checkIn,checkOut:stay.checkOut,paymentMethod:form.paymentMethod.value,lookupMode:'email'};
+      const direct=interopMode&&!!selectedVehicle;
+      if(direct&&(!consent.checked||!/^[-+ 0-9]{9,20}$/.test(hotel.guestPhone.trim()))){errBox.textContent='Setujui pengiriman kontak dan masukkan nomor telepon untuk reservasi rental.';return;}
+      const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true}}:hotel);
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
-      const res=await api('/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':bookingKey},body});
-      const email=form.guestEmail.value.trim();
+      frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey};
+    }
+    btn.disabled=true;btn.textContent='Memproses…';errBox.textContent='';
+    try{
+      const x=frozen;
+      const res=await api(x.direct?'/interop/rental/checkout':'/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':x.key},body:x.body});
+      if(!res.bookingId)throw Error('Status reservasi belum dapat dipastikan.');
       store.add(res.bookingId);
-      showSuccess({...res,paymentMethod:res.paymentMethod||form.paymentMethod.value}, r, name, selectedAddon, stay,selectedVehicle,email);
-      loadRooms(); renderRecent();
-    } catch (err) {
-      $('#bookErr').textContent = err.message;
-      btn.disabled = false; btn.textContent = 'Coba lagi';
-      if (err.code === 'ROOM_UNAVAILABLE') loadRooms();
+      showSuccess({...res,paymentMethod:res.paymentMethod||x.paymentMethod},r,x.name,x.selectedAddon,x.stay,x.direct?null:x.selectedVehicle,x.email);
+      frozen=null;loadRooms();renderRecent();
+    }catch(err){
+      const safeToChange=['ROOM_UNAVAILABLE','NOT_AVAILABLE','INVALID_OFFER','OFFER_CHANGED','HOLD_NOT_ACTIVE','INVALID_CUSTOMER','VALIDATION_ERROR','CONSENT_REQUIRED','TRANSPORT_INTEROP_DISABLED','TRANSPORT_NOT_READY'].includes(err.code);
+      if(frozen?.direct&&!safeToChange){
+        for(const input of form.querySelectorAll('input,select,textarea,button:not(#bookBtn)'))input.disabled=true;
+        errBox.textContent=err.message+' Gunakan Coba lagi untuk memeriksa pesanan yang sama; jangan membuat pesanan baru.';
+      }else{
+        frozen=null;
+        for(const input of form.querySelectorAll('input,select,textarea,button:not(#bookBtn)')){if(input.matches('[data-rental-model]')&&!rentalPicker.get())continue;input.disabled=false;}
+        if(safeToChange&&interopMode)rentalPicker.clear();
+        errBox.textContent=err.message;
+      }
+      btn.disabled=false;btn.textContent='Coba lagi';
+      if(err.code==='ROOM_UNAVAILABLE')loadRooms();
     }
   });
 }
 
+function rentalInteropMarkup(data){
+  if(!data)return '';
+  const labels={RESERVED:'Reservasi kendaraan tercatat',VEHICLE_CONFIRMATION_PENDING:'Kendaraan sedang diverifikasi',PARTIAL:'Kendaraan belum berhasil; kamar tetap tercatat'};
+  const v=data.voucher;
+  return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Estimasi tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>Penugasan kendaraan dan pembayaran dikonfirmasi JogjaTrans.</small>':'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
+}
 function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='') {
   const payBtnHtml = `<button class="btn btn-primary" id="goManage">Kelola reservasi</button>`;
   openModal(`
@@ -860,7 +897,8 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
         <div><span>Perkiraan tiket</span><b>${rupiah(selectedAddon.total)}</b></div>
         <small>Reservasi yang tercatat hanya kamar. Tiket wisata belum dipesan/dibayar dan bukan bagian tagihan.</small>
       </div>` : ''}
-      ${partnerPanelMarkup()}
+      ${rentalInteropMarkup(res.rentalInterop)}
+      ${partnerPanelMarkup(!!res.rentalInterop)}
       <div class="btns">
         <button class="btn btn-light" data-close>Tutup</button>
         ${payBtnHtml}
@@ -868,7 +906,7 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
     </div>`, true);
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, email, true); };
-  mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]});
+  mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]},!!res.rentalInterop);
 }
 
 // ---------- Manage booking ----------
@@ -950,7 +988,8 @@ function bookingCard(b) {
       </div>
       <div class="bk-pay">${payLine}<div class="bk-actions">${actions}</div></div>
       ${notice}
-      ${b.status==='confirmed'&&b.checkIn>=isoOffset(0)?partnerPanelMarkup():''}
+      ${rentalInteropMarkup(b.rentalInterop)}
+      ${b.status==='confirmed'&&b.checkIn>=isoOffset(0)?partnerPanelMarkup(!!b.rentalInterop):''}
     </div>`;
 }
 
@@ -958,7 +997,7 @@ function bindBookingActions(b,email) {
   const cancel = $('#actCancel');
   if (cancel) cancel.onclick = () => openCancel(b,email);
   const root=$('#lookupResult .partner-interests');
-  if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,email);
+  if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,email,null,!!b.rentalInterop);
 }
 
 function openCancel(b,email) {
