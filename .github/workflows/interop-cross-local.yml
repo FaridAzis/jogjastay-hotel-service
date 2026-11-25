@@ -1,0 +1,71 @@
+name: Contract 0.2 local cross-provider verification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'db/**'
+      - 'test/interop-cross-local.mjs'
+      - '.github/workflows/interop-cross-local.yml'
+permissions:
+  contents: read
+jobs:
+  cross-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hotel
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: FaridAzis/jogjatrans-service
+          ref: 077ed7b30ef8c93fd393b98fa0ee221f5510c34a
+          path: transport
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install Rust build tool
+        run: cargo install worker-build --version 0.8.7 --locked
+      - name: Build provider locally (no deploy)
+        working-directory: transport
+        run: |
+          npm ci --no-audit --no-fund
+          worker-build --release
+      - name: Run cross-provider checkout against disposable inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATE=$(mktemp -d)
+          LOG=$(mktemp)
+          PID=
+          cleanup() {
+            if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; fi
+            rm -rf "$STATE" "$LOG" transport/.wrangler-cross.toml
+          }
+          trap cleanup EXIT
+          export LOCAL_QA_INTEROP_HOTEL_TOKEN="local-cross-fixture-hotel-partner-token"
+          (
+            cd transport
+            sed '/^\[\[services\]\]/,/^$/d' wrangler.toml > .wrangler-cross.toml
+            npx wrangler d1 execute jogjatrans-db --config .wrangler-cross.toml --local --persist-to "$STATE" --file=db/schema.sql
+          )
+          (
+            cd transport
+            exec npx wrangler dev --config .wrangler-cross.toml --local --ip 127.0.0.1 --port 8787 --persist-to "$STATE" --var "INTEROP_PARTNER_HOTEL_TOKEN:$LOCAL_QA_INTEROP_HOTEL_TOKEN" --var "INTEROP_OFFER_SIGNING_KEY:local-only-cross-provider-signing-key"
+          ) > "$LOG" 2>&1 &
+          PID=$!
+          READY=0
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8787/api/v1/health >/dev/null 2>&1; then READY=1; break; fi
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then cat "$LOG"; exit 1; fi
+          cd hotel
+          LOCAL_TRANSPORT_BASE_URL=http://127.0.0.1:8787 node test/interop-cross-local.mjs
