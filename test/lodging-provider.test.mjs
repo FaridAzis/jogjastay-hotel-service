@@ -32,11 +32,11 @@ function fixture(t){
   }};
   const restart=()=>{db.close();db=new DatabaseSync(filename);};
   t.after(()=>{db.close();rmSync(directory,{force:true,recursive:true});});
-  async function call(path,{method='GET',token=tokens[0],body,idem}={}){
+  async function call(path,{method='GET',token=tokens[0],body,idem,raw,contentType='application/json'}={}){
     const headers={};if(token)headers.Authorization='Bearer '+token;
     if(idem)headers['Idempotency-Key']=idem;
-    if(body)headers['Content-Type']='application/json';
-    const res=await worker.fetch(new Request('https://local.example/api/v1'+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})}),env,{waitUntil(){}});
+    if(body||raw!==undefined)headers['Content-Type']=contentType;
+    const res=await worker.fetch(new Request('https://local.example/api/v1'+path,{method,headers,...(raw!==undefined?{body:raw}:body?{body:JSON.stringify(body)}:{})}),env,{waitUntil(){}});
     return {status:res.status,data:await res.json()};
   }
   const list=(start=20,end=22,extra='')=>call('/interop/offers?resourceId='+room.id+'&startDate='+day(start)+'&endDate='+day(end)+extra);
@@ -58,6 +58,10 @@ test('lodging partner authentication, activation, offer signature, region and ex
   const b=f.body(o);
   assert.equal((await f.hold({...b,consent:false})).data.code,'CONSENT_REQUIRED');
   assert.equal((await f.hold({...b,externalRef:'a'.repeat(65)})).status,400);
+  assert.equal((await f.hold({...b,externalRef:'not allowed'})).data.code,'INVALID_HOLD');
+  assert.equal((await f.call('/interop/holds',{method:'POST',body:b})).data.code,'IDEMPOTENCY_REQUIRED');
+  assert.equal((await f.call('/interop/holds',{method:'POST',idem:key(),raw:'not JSON'})).data.code,'BAD_JSON');
+  assert.equal((await f.call('/interop/holds',{method:'POST',idem:key(),body:b,contentType:'text/plain'})).data.code,'UNSUPPORTED_MEDIA_TYPE');
   assert.equal((await f.hold({...b,offerId:'x'+o.offerId})).data.code,'INVALID_OFFER');
   assert.equal((await f.hold(b,key(),f.tokens[1])).status,422);
   f.db.prepare('UPDATE rooms SET price_per_night=price_per_night+1 WHERE id=?').run(f.room.id);
@@ -75,7 +79,8 @@ test('lodging hold survives restart, blocks native checkout and confirms once wi
   assert.equal((await f.hold(b,idem)).data.holdId,h.data.holdId);
   assert.equal((await f.hold({...b,quantity:1,notes:'changed'},idem)).status,409);
   assert.equal((await f.call(path,{token:f.tokens[1]})).status,404);
-  const action={method:'POST'};
+  assert.equal((await f.call(path+'/confirm',{method:'POST'})).data.code,'IDEMPOTENCY_REQUIRED');
+  const action={method:'POST',idem:key()};
   assert.equal((await f.call(path+'/confirm',{...action,token:f.tokens[1]})).status,404);
   const confirmed=(await f.call(path+'/confirm',action)).data;
   assert.equal(confirmed.reservationState,'reserved');assert.equal(confirmed.paymentState,'unpaid');
@@ -91,10 +96,10 @@ test('release and expiry restore stock, hide contacts and reject late confirmati
   for(const kind of ['release','expiry']){
     const b=f.body((await f.list()).data.offers[0]),h=(await f.hold(b)).data,path='/interop/holds/'+h.holdId;
     if(kind==='release'){
-      for(let i=0;i<2;i++)assert.equal((await f.call(path+'/release',{method:'POST'})).data.reservationState,'cancelled');
+      for(let i=0;i<2;i++)assert.equal((await f.call(path+'/release',{method:'POST',idem:key()})).data.reservationState,'cancelled');
     }else f.db.prepare('UPDATE lodging_holds SET expires_at=0 WHERE id=?').run(h.holdId);
     assert.equal((await f.list()).data.offers[0].remaining,1);
-    assert.equal((await f.call(path+'/confirm',{method:'POST'})).data.code,kind==='release'?'HOLD_RELEASED':'HOLD_EXPIRED');
+    assert.equal((await f.call(path+'/confirm',{method:'POST',idem:key()})).data.code,kind==='release'?'HOLD_RELEASED':'HOLD_EXPIRED');
     assert.equal(f.db.prepare('SELECT customer_name FROM lodging_holds WHERE id=?').get(h.holdId).customer_name,null);
   }
 });
