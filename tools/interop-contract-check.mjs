@@ -11,6 +11,9 @@ import {dirname, join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
+// Change a character in the middle of the id. The last base64url character of a signature carries unused bits,
+// so altering only that one can decode to the same bytes (about 1 in 16 ids) and wrongly stay valid.
+function tamper(id) { const i = Math.floor(id.length / 2); return id.slice(0, i) + (id[i] === 'A' ? 'B' : 'A') + id.slice(i + 1); }
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => {
   if (x.startsWith('--')) a.push([x.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true]);
@@ -77,7 +80,7 @@ try {
   check('07 consent=false -> 400 CONSENT_REQUIRED', noConsent.status === 400 && noConsent.data?.code === 'CONSENT_REQUIRED', `${noConsent.status} ${noConsent.data?.code}`);
   const longRef = await call('/holds', {method: 'POST', body: {...body, externalRef: 'A'.repeat(65)}, key: newKey()});
   check('07 externalRef 65 chars -> 400', longRef.status === 400, `${longRef.status}`);
-  const bad = await call('/holds', {method: 'POST', body: {...body, externalRef: 'CT-' + randomUUID().slice(0, 12), offerId: offer.offerId.slice(0, -1) + (offer.offerId.endsWith('0') ? '1' : '0')}, key: newKey()});
+  const bad = await call('/holds', {method: 'POST', body: {...body, externalRef: 'CT-' + randomUUID().slice(0, 12), offerId: tamper(offer.offerId)}, key: newKey()});
   check('07 tampered offerId -> 422 INVALID_OFFER', bad.status === 422 && bad.data?.code === 'INVALID_OFFER', `${bad.status} ${bad.data?.code}`);
   const noKey = await call('/holds', {method: 'POST', body: {...body, externalRef: 'CT-' + randomUUID().slice(0, 12)}});
   check('07 missing Idempotency-Key -> 400', noKey.status === 400, `${noKey.status}`);
