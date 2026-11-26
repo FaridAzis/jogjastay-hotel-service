@@ -75,16 +75,24 @@ function holdInput(body) {
   if(body.consent!==true)fail(400,'CONSENT_REQUIRED','Persetujuan tamu diperlukan.');
   if((body.quantity??1)!==1)fail(400,'INVALID_QUANTITY','Satu kamar per hold.');
   const {customer,externalRef,offerId,notes}=body;
-  if(!textField(externalRef,64)||!textField(offerId,2048)||!textField(customer?.name,120)||!textField(customer?.phone,50)
+  if(typeof externalRef!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(externalRef)||!textField(offerId,2048)||!textField(customer?.name,120)||!textField(customer?.phone,50)
     ||(customer.email!=null&&!textField(customer.email,255))||(notes!=null&&typeof notes!=='string')||(notes?.length??0)>500
     ||Object.keys(body).some(k=>!['offerId','quantity','externalRef','consent','customer','notes'].includes(k))
     ||Object.keys(customer).some(k=>!['name','phone','email'].includes(k)))fail(400,'INVALID_HOLD','Data hold atau tamu tidak valid.');
   return [offerId,externalRef,1,customer.name,customer.phone,customer.email??null,notes??null];
 }
-async function createHold(req,db,partner,key,readBody) {
+function requireIdempotency(req) {
   const idem=req.headers.get('Idempotency-Key')||'';
-  if(!/^[A-Za-z0-9_-]{16,100}$/.test(idem))fail(400,'INVALID_IDEMPOTENCY_KEY','Gunakan Idempotency-Key yang valid.');
-  const body=await readBody(req), normalized=holdInput(body);
+  if(!/^[A-Za-z0-9_-]{16,100}$/.test(idem))fail(400,'IDEMPOTENCY_REQUIRED','Gunakan Idempotency-Key yang valid.');
+  return idem;
+}
+async function createHold(req,db,partner,key,readBody) {
+  const idem=requireIdempotency(req);
+  if((req.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase()!=='application/json')
+    fail(415,'UNSUPPORTED_MEDIA_TYPE','Gunakan Content-Type application/json.');
+  let body;
+  try{body=await readBody(req);}catch(e){if(e instanceof ApiError && e.status===400)fail(400,'BAD_JSON','Format JSON hold tidak valid.');throw e;}
+  const normalized=holdInput(body);
   const fingerprint=base64(await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify(normalized))));
   const lookup=()=>db.prepare(snapshotQuery+' WHERE h.partner_id=? AND (h.idempotency_key=? OR h.external_ref=?)')
     .bind(partner,idem,body.externalRef).first();
@@ -151,6 +159,9 @@ export async function handleLodging(req,env,partner,path,readBody) {
     await expire(env.DB);
     return createHold(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY),readBody);
   }
-  if(route==='holds'&&id&&req.method===(action?'POST':'GET'))return manage(env.DB,partner,id,action);
+  if(route==='holds'&&id&&req.method===(action?'POST':'GET')){
+    if(action)requireIdempotency(req);
+    return manage(env.DB,partner,id,action);
+  }
   fail(405,'METHOD_NOT_ALLOWED','Metode tidak tersedia untuk rute ini.');
 }
