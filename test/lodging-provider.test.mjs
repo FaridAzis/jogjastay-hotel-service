@@ -131,3 +131,13 @@ test('upgrade from the pre-lodging schema preserves every column of an existing 
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   }finally{db.close();}
 });
+test('contract shape: offers carry available, voucher appears only once reserved',async t=>{
+  const f=fixture(t);
+  const {data:{offers:[o]}}=await f.list();
+  assert.equal(o.available,true);
+  const h=await f.hold(f.body(o));assert.equal(h.status,201);
+  assert.equal(Object.hasOwn(h.data,'voucher'),false);
+  const g=await f.call('/interop/holds/'+h.data.holdId);assert.equal(Object.hasOwn(g.data,'voucher'),false);
+  const c=await f.call('/interop/holds/'+h.data.holdId+'/confirm',{method:'POST',idem:key()});
+  assert.equal(c.status,200);assert.equal(typeof c.data.voucher.code,'string');
+});

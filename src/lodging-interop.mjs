@@ -50,7 +50,7 @@ async function offers(req,db,partner,key) {
         offerId:await signOffer(key,[partner,r.id,r.hotel_id,start,end,r.price_per_night,expiry]),
         startDate:start,endDate:end,period:{startDate:start,endDate:end},expiresAt:iso(expiry),
         price:r.price_per_night,priceUnit:'night',totalPrice:total,currency:'IDR',priceType:'SIMULATED',simulation:true,
-        units:1,quantity:1,remaining:r.remaining,unitsAvailable:r.remaining,location:{lat:null,lng:null},
+        units:1,quantity:1,available:true,remaining:r.remaining,unitsAvailable:r.remaining,location:{lat:null,lng:null},
         attributes:{hotelId:r.hotel_id,roomId:r.id,capacity:r.capacity}});
     }
   }
@@ -62,13 +62,15 @@ const snapshotQuery = `SELECT h.*,b.payment_status,b.status AS booking_status FR
 function snapshot(h) {
   const reserved=h.state==='reserved';
   const state=h.booking_status==='cancelled'?'cancelled':h.state;
-  return {provider:'hotel',entityType:'lodging',holdId:h.id,externalRef:h.external_ref,offerId:h.offer_id,
+  const out={provider:'hotel',entityType:'lodging',holdId:h.id,externalRef:h.external_ref,offerId:h.offer_id,
     resourceId:h.room_id,startDate:h.check_in_date,endDate:h.check_out_date,quantity:1,
     reservationState:state,paymentState:h.payment_status||'unpaid',fulfillmentState:reserved?h.booking_status:'not_assigned',
-    expiresAt:iso(h.expires_at),totalPrice:h.total_price,currency:'IDR',priceType:'SIMULATED',simulation:true,
-    voucher:reserved?{code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
-      note:'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
-      totalPrice:h.total_price,currency:'IDR'}:null};
+    expiresAt:iso(h.expires_at),totalPrice:h.total_price,currency:'IDR',priceType:'SIMULATED',simulation:true};
+  // Contract 0.2: `voucher` exists only on a reserved hold. A null value breaks consumers that parse it when present.
+  if(reserved)out.voucher={code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
+    note:'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
+    totalPrice:h.total_price,currency:'IDR'};
+  return out;
 }
 function textField(v,max) {return typeof v==='string'&&v.length<=max&&v.trim().length>0;}
 function holdInput(body) {
