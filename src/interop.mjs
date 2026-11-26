@@ -209,7 +209,11 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
       const confirmed=await client.confirmHold(row.hold_id,confirmKey);
       if(!matches(confirmed,row))throw Error('Unexpected confirm');
       await update({state:stateFrom(confirmed),provider_state:confirmed.reservationState,voucher_json:voucher(confirmed)?JSON.stringify(voucher(confirmed)):null});
-    }catch{
+    }catch(e){
+      if(e instanceof ApiError && e.status===409 && ['HOLD_EXPIRED','HOLD_RELEASED'].includes(e.code)){
+        await update({state:'PARTIAL',provider_state:e.code==='HOLD_EXPIRED'?'expired':'cancelled',error_code:e.code});
+        return response(booking);
+      }
       // GET first, never new idempotency key and never cancel the room.
       try{
         const s=await client.getHold(row.hold_id);

@@ -72,14 +72,13 @@ try{
   const catalog=await get('/api/v1/integrations/rentals?checkIn='+d1+'&checkOut='+d2+'&type=mobil&withDriver=true');
   const vehicle=catalog.vehicles[0];
   assert.ok(vehicle,'Expected a vehicle available in live catalog');
-  await page.locator('#preBookingRental summary').click();
-  await page.locator('#preBookingRental [data-rental-kind]').selectOption('mobil');
-  await page.locator('#preBookingRental [data-rental-driver]').selectOption('true');
-  await page.locator('#preBookingRental [data-rental-model]').selectOption(vehicle.id);
   await page.locator('#bookBtn').click();
   assert.equal(await page.locator('#copyAccessCode').count(),0);
   const t=page.locator('a[data-trans-open]');
-  await page.locator('.partner-interests [data-rental-model]').locator('option[value="'+vehicle.id+'"]').waitFor({state:'attached'});
+  const interests=page.locator('.partner-interests');
+  await interests.locator('[data-rental-kind]').selectOption('mobil');
+  await interests.locator('[data-rental-driver]').selectOption('true');
+  await interests.locator('[data-rental-model]').selectOption(vehicle.id);
   await page.locator('[data-save-interests]').click();
   await page.getByText('Pilihan tersimpan. Reservasi dan pembayaran mitra tetap terpisah.').waitFor();
   assert.equal(interestPosts,1);assert.equal(saved.vehicle.id,vehicle.id);

@@ -163,3 +163,16 @@ test('retry of pre-migration ambiguous hold uses the journal reference and origi
   assert.equal((await f.submit(k)).data.rentalInterop.state,'RESERVED');
   assert.equal(f.holds.size,1);assert.equal(count(f,'bookings'),1);f.db.close();
 });
+test('definite expiry or release at confirm keeps the room and its known partial outcome',async()=>{
+  for(const [code,state] of [['HOLD_EXPIRED','expired'],['HOLD_RELEASED','cancelled']]){
+    const f=fixture(),original=f.env.TRANSPORT_SERVICE.fetch;
+    f.env.TRANSPORT_SERVICE.fetch=req=>new URL(req.url).pathname.endsWith('/confirm')
+      ? Response.json({code},{status:409}) : original(req);
+    const k=key(),res=await f.submit(k);
+    assert.equal(res.status,201);assert.equal(res.data.rentalInterop.state,'PARTIAL');
+    assert.equal(res.data.rentalInterop.reservationState,state);
+    const retry=await f.submit(k);
+    assert.equal(retry.data.bookingId,res.data.bookingId);assert.equal(count(f,'bookings'),1);
+    assert.equal(f.holds.size,1);f.db.close();
+  }
+});
