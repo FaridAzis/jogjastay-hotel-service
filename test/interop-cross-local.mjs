@@ -11,12 +11,12 @@ assert.ok(token,'Local test token required');
 const db=new DatabaseSync(':memory:');
 db.exec(readFileSync('db/schema.sql','utf8'));db.exec(readFileSync('db/seed.sql','utf8'));
 const D1={prepare(sql){return{bind(...args){const s=db.prepare(sql);return{first:async()=>s.get(...args)||null,all:async()=>({results:s.all(...args)}),run:async()=>{const r=s.run(...args);return{meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}};}};}};},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};
-const env={DB:D1,TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_PARTNER_TOKEN:token,ASSETS:{fetch:async()=>new Response('asset')},TRANSPORT_SERVICE:{async fetch(req){const url=new URL(req.url);assert.ok(url.pathname.startsWith('/api/v1/interop/'));return fetch(new URL(url.pathname+url.search,base),{method:req.method,headers:req.headers,body:req.method==='POST'&&req.body?await req.text():undefined,signal:AbortSignal.timeout(10000),redirect:'error'});}}};
+const env={DB:D1,TRANSPORT_ORIGIN:base.origin,TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_PARTNER_TOKEN:token,ASSETS:{fetch:async()=>new Response('asset')},TRANSPORT_SERVICE:{async fetch(req){const url=new URL(req.url);assert.ok(url.pathname.startsWith('/api/v1/interop/'));return fetch(new URL(url.pathname+url.search,base),{method:req.method,headers:req.headers,body:req.method==='POST'&&req.body?await req.text():undefined,signal:AbortSignal.timeout(10000),redirect:'error'});}}};
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
 const room=db.prepare('SELECT id,hotel_id FROM rooms WHERE capacity>=1 AND total_units>0 LIMIT 1').get();
 const hotel={hotelId:room.hotel_id,roomId:room.id,guestName:'Local Cross QA',guestEmail:'guest@example.test',guestPhone:'0000000000',guests:1,checkIn:day(30),checkOut:day(32),paymentMethod:'tunai',lookupMode:'email'};
 const call=async(path,{method='GET',body,key,headers={}}={})=>{
- const req=new Request('https://hotel.example.test/api/v1'+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+ const req=new Request('http://127.0.0.1/api/v1'+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
  const response=await worker.fetch(req,env,{waitUntil:p=>p.catch(()=>{})});
  return {status:response.status,data:await response.json()};
 };

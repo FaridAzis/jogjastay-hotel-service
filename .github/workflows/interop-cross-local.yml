@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: FaridAzis/jogjatrans-service
-          ref: 077ed7b30ef8c93fd393b98fa0ee221f5510c34a
+          ref: 90d8dd16bd1e40a9a99829066b26c0e0d925c16b
           path: transport
           persist-credentials: false
       - uses: actions/setup-node@v4

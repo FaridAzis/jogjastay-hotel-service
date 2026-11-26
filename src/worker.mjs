@@ -1,7 +1,7 @@
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
-import {rentalCapability,rentalOffers,bookWithRental,rentalForHotel} from './interop.mjs';
+import {transportOrigin,rentalCapability,rentalOffers,bookWithRental,rentalForHotel} from './interop.mjs';
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
  * Database: Cloudflare D1, UI: frontend asli Ai, public/.
@@ -170,7 +170,6 @@ async function wisataBookingReady(env){
 }
 
 
-const TRANS_ORIGIN='https://jogjatrans-service.jogjawisata.workers.dev';
 function rentalWindow(checkIn,checkOut){
   const n=validRange(checkIn,checkOut);
   // Hotel checkout is exclusive; rental is inclusive. Limit a 30-night stay to 30 rental days.
@@ -179,7 +178,7 @@ function rentalWindow(checkIn,checkOut){
 async function rentalOptions(env,checkIn,checkOut,type,withDriver){
   const dates=rentalWindow(checkIn,checkOut);
   if(!['mobil','motor'].includes(type)||typeof withDriver!=='boolean'||(type==='motor'&&withDriver))fail(400,'INVALID_RENTAL_FILTER','Pilihan kendaraan tidak valid');
-  const url=new URL('/api/v1/rentals/vehicles',TRANS_ORIGIN);
+  const url=new URL('/api/v1/rentals/vehicles',transportOrigin(env));
   url.search=new URLSearchParams({...dates,type,withDriver:String(withDriver)}).toString();
   let data;try{
     // Same-account Workers use a Service Binding, as JogjaTrans already does for Hotel.
@@ -248,6 +247,7 @@ async function savePartnerInterests(env,b,input){
 }
 
 async function handlePublic(req,env,ctx,method,path,q,partner){
+  env={...env,hotelHostname:new URL(req.url).hostname};
   const db=env.DB;
   if(method==='GET'&&path==='/regions'){
     const rows=await all(db,'SELECT city,COUNT(*) n FROM hotels GROUP BY city');const map=new Map(rows.map(x=>[x.city,x.n]));return json(REGIONS.map(name=>({name,hotelCount:map.get(name)||0})));

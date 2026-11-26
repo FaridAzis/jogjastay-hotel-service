@@ -13,7 +13,10 @@ const isoOffset = (days) => { const d = new Date(); d.setDate(d.getDate() + days
 // Public context only; never forward guest data or booking credentials.
 const PARTNER_APPS = {
   wisata: 'https://wisata-jogja-ten.vercel.app',
-  trans: 'https://jogjatrans-service.jogjawisata.workers.dev'
+  trans: location.hostname === 'jogjastay-interop-02.jogjawisata.workers.dev'
+    ? 'https://jogjatrans-interop-02.jogjawisata.workers.dev'
+    : 'https://jogjatrans-service.jogjawisata.workers.dev',
+  itinerary: 'https://jogjatrip-itinerary.azzahraghania110.workers.dev/'
 };
 const REGION_LABELS = ['Kota Yogyakarta', 'Sleman', 'Bantul', 'Gunungkidul', 'Kulon Progo'];
 const isRealDay = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
@@ -579,12 +582,12 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{},getInteropMode
   return {get:()=>selected,ready:()=>!loading&&valid,clear:()=>{kind.value='';load();}};
 }
 function partnerPanelMarkup(lockRental=false){
-  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p>'+(lockRental?'<p>Reservasi kendaraan terhubung dengan pesanan ini. Statusnya ditampilkan terpisah.</p>':'<h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div>')+'<h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="https://jogjatrip-itinerary.azzahraghania110.workers.dev/" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
+  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pemesanan serta pembayaran dilakukan terpisah di masing-masing aplikasi.</p>'+(lockRental?'<p>Reservasi kendaraan terhubung dengan pesanan ini. Statusnya ditampilkan terpisah.</p>':'<h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div>')+'<h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="'+PARTNER_APPS.itinerary+'" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
 }
 async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=null,lockRental=false){
   if(!root)return;
   const bundling=root.querySelector('[data-bundling-link]');
-  const target=new URL('https://jogjatrip-itinerary.azzahraghania110.workers.dev/');
+  const target=new URL(PARTNER_APPS.itinerary);
   if(hotelId&&stay.checkIn&&stay.checkOut&&stay.checkIn<stay.checkOut){
     for(const [key,value] of Object.entries({from:'jogjastay',hotelId,checkIn:stay.checkIn,checkOut:stay.checkOut}))target.searchParams.set(key,value);
   }
@@ -850,7 +853,7 @@ function openBooking(r) {
       showSuccess({...res,paymentMethod:res.paymentMethod||x.paymentMethod},r,x.name,x.selectedAddon,x.stay,x.direct?null:x.selectedVehicle,x.email);
       frozen=null;loadRooms();renderRecent();
     }catch(err){
-      const safeToChange=['ROOM_UNAVAILABLE','NOT_AVAILABLE','INVALID_OFFER','OFFER_CHANGED','HOLD_NOT_ACTIVE','INVALID_CUSTOMER','VALIDATION_ERROR','CONSENT_REQUIRED','TRANSPORT_INTEROP_DISABLED','TRANSPORT_NOT_READY'].includes(err.code);
+      const safeToChange=['ROOM_UNAVAILABLE','NOT_AVAILABLE','INVALID_OFFER','OFFER_CHANGED','HOLD_NOT_ACTIVE','HOLD_EXPIRED','HOLD_RELEASED','INTEROP_NOT_CONFIGURED','UNAUTHORIZED','INVALID_TOKEN','BAD_JSON','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','UNSUPPORTED_MEDIA_TYPE','INVALID_EXTERNAL_REF','INVALID_REQUEST','INVALID_CUSTOMER','VALIDATION_ERROR','CONSENT_REQUIRED','TRANSPORT_INTEROP_DISABLED','TRANSPORT_NOT_READY'].includes(err.code);
       if(frozen?.direct&&!safeToChange){
         for(const input of form.querySelectorAll('input,select,textarea,button:not(#bookBtn)'))input.disabled=true;
         errBox.textContent=err.message+' Gunakan Coba lagi untuk memeriksa pesanan yang sama; jangan membuat pesanan baru.';
