@@ -6,7 +6,7 @@ import worker from '../src/worker.mjs';
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
 const schema=readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8');
 const seed=readFileSync(new URL('../db/seed.sql',import.meta.url),'utf8');
-function fixture(){
+function fixture(host='hotel.example.test'){
  const db=new DatabaseSync(':memory:');db.exec(schema);db.exec(seed);
  const D1={prepare(sql){return{bind(...args){const s=db.prepare(sql);return{first:async()=>s.get(...args)||null,all:async()=>({results:s.all(...args)}),run:async()=>{const r=s.run(...args);return{meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}};}};}};},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};
  const room=db.prepare('SELECT id,hotel_id FROM rooms WHERE capacity>=1 AND total_units>0 LIMIT 1').get();
@@ -39,7 +39,7 @@ function fixture(){
   return json(hold);
  }}};
  const call=async(path,{method='GET',body,key,headers={}}={})=>{
-  const request=new Request('https://hotel.example.test/api/v1'+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+  const request=new Request('https://'+host+'/api/v1'+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
   const res=await worker.fetch(request,env,{waitUntil:p=>p.catch(()=>{})});return {status:res.status,data:await res.json()};
  };
  const submit=(key,body=payload)=>call('/interop/rental/checkout',{method:'POST',body,key});
@@ -99,18 +99,67 @@ test('release timeout is durable and retry reconciles without a new hold',async(
 });
 test('externalRef respects the Contract 0.2 limit of 64 characters',async()=>{
  const f=fixture();const a=await f.submit(key());assert.equal(a.status,201,JSON.stringify(a.data));
- const ref=[...f.holds.values()][0].externalRef;assert.match(ref,/^[A-Za-z0-9_-]{1,64}$/);
+ const ref=[...f.holds.values()][0].externalRef;assert.match(ref,/^JS-[a-f0-9]{32}$/);
  f.db.close();
 });
 test('provider origin is configurable and https-only; contract error codes get specific wording',async()=>{
- const f=fixture(),seen=[],inner=f.env.TRANSPORT_SERVICE.fetch;
- f.env.TRANSPORT_ORIGIN='https://staging.transport.example.test';
+ const f=fixture('jogjastay-interop-02.jogjawisata.workers.dev'),seen=[],inner=f.env.TRANSPORT_SERVICE.fetch;
+ f.env.TRANSPORT_ORIGIN='https://jogjatrans-interop-02.jogjawisata.workers.dev';
  f.env.TRANSPORT_SERVICE={fetch:async req=>{seen.push(new URL(req.url).origin);
   if(req.method==='POST'&&new URL(req.url).pathname.endsWith('/holds'))return new Response(JSON.stringify({code:'CONSENT_REQUIRED'}),{status:400,headers:{'Content-Type':'application/json'}});
   return inner(req);}};
- await f.call('/interop/rental/capabilities');assert.equal(seen[0],'https://staging.transport.example.test');
+ await f.call('/interop/rental/capabilities');assert.equal(seen[0],'https://jogjatrans-interop-02.jogjawisata.workers.dev');
  const r=await f.submit(key());assert.equal(r.status,400);assert.equal(r.data.code,'CONSENT_REQUIRED');assert.match(r.data.message,/Persetujuan/);
  f.env.TRANSPORT_ORIGIN='http://evil.example.test';seen.length=0;await f.call('/interop/rental/capabilities');
- assert.equal(seen[0],'https://jogjatrans-service.jogjawisata.workers.dev');
+ assert.deepEqual(seen,[]);
  f.db.close();
+});
+test('staging rejects a production or untrusted origin before forwarding partner credentials',async()=>{
+  const f=fixture('jogjastay-interop-02.jogjawisata.workers.dev');
+  for(const origin of ['https://jogjatrans-service.jogjawisata.workers.dev','https://other.example.test','http://localhost:8787','not a URL','https://jogjatrans-interop-02.jogjawisata.workers.dev/path']){
+    f.env.TRANSPORT_ORIGIN=origin;
+    const response=await f.call('/interop/rental/capabilities');
+    assert.equal(response.data.bookingAvailable,false,origin);
+    assert.equal(f.events.length,0);
+  }
+  f.db.close();
+});
+test('specific rejections stop the hold and an unfamiliar response retains the journal',async()=>{
+  for(const [status,code,pattern] of [
+    [400,'CONSENT_REQUIRED',/Persetujuan/],[409,'HOLD_EXPIRED',/kedaluwarsa/],
+    [409,'HOLD_RELEASED',/dilepas/],[422,'INVALID_OFFER',/penawaran baru/i],
+    [409,'NOT_AVAILABLE',/tidak tersedia/],[503,'INTEROP_NOT_CONFIGURED',/ditolak/],
+    [409,'UNRECOGNIZED',/belum pasti/]
+  ]){
+    const f=fixture(),original=f.env.TRANSPORT_SERVICE.fetch;
+    f.env.TRANSPORT_SERVICE.fetch=req=>req.method==='POST'
+      ? Response.json({code},{status}) : original(req);
+    const res=await f.submit(key());
+    const unknown=code==='UNRECOGNIZED';
+    assert.equal(res.status,unknown?503:status);
+    assert.equal(res.data.code,unknown?'HOLD_PENDING':code);
+    assert.match(res.data.message,pattern);
+    assert.equal(f.db.prepare('SELECT state FROM booking_interop_groups').get().state,unknown?'HOLD_PENDING':'HOLD_FAILED');
+    assert.equal(count(f,'bookings'),0);
+    f.db.close();
+  }
+});
+test('retry of pre-migration ambiguous hold uses the journal reference and original key',async()=>{
+  const f=fixture(),k=key(); f.lose();
+  assert.equal((await f.submit(k)).data.code,'HOLD_PENDING');
+  const row=f.db.prepare('SELECT id FROM booking_interop_groups').get();
+  const legacy='JS-'+row.id;
+  f.db.prepare('UPDATE booking_interop_groups SET external_ref=? WHERE id=?').run(legacy,row.id);
+  const original=[...f.holds.values()][0];
+  original.externalRef=legacy;
+  const adapter=f.env.TRANSPORT_SERVICE.fetch;
+  f.env.TRANSPORT_SERVICE.fetch=async req=>{
+    if(req.method==='POST'&&new URL(req.url).pathname.endsWith('/holds')){
+      assert.equal((await req.clone().json()).externalRef,legacy);
+      assert.equal(req.headers.get('Idempotency-Key'),'hold-'+row.id);
+    }
+    return adapter(req);
+  };
+  assert.equal((await f.submit(k)).data.rentalInterop.state,'RESERVED');
+  assert.equal(f.holds.size,1);assert.equal(count(f,'bookings'),1);f.db.close();
 });

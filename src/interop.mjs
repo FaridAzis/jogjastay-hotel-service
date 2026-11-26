@@ -1,11 +1,24 @@
 // Server-only draft adapter. Compare wire shape with the master Contract 0.2 before merge.
 import {ApiError} from './logic.mjs';
-const DEFAULT_ORIGIN='https://jogjatrans-service.jogjawisata.workers.dev';
-// TRANSPORT_ORIGIN lets staging/prod point at the right provider without a code change; https only (localhost allowed for tests).
-const originOf=env=>{
-  const raw=typeof env.TRANSPORT_ORIGIN==='string'&&env.TRANSPORT_ORIGIN?env.TRANSPORT_ORIGIN:DEFAULT_ORIGIN;
-  try{const u=new URL(raw);if(u.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(u.hostname))throw Error('insecure');return u.origin;}catch{return DEFAULT_ORIGIN;}
-};
+const PROD = 'https://jogjatrans-service.jogjawisata.workers.dev';
+const STAGE = 'https://jogjatrans-interop-02.jogjawisata.workers.dev';
+const LOOPBACK = new Set(['localhost','127.0.0.1','[::1]']);
+
+export function transportOrigin(env){
+  const hotel = env.hotelHostname;
+  const staging = hotel === 'jogjastay-interop-02.jogjawisata.workers.dev';
+  const expected = staging ? STAGE : PROD;
+  try {
+    const url = new URL(env.TRANSPORT_ORIGIN ?? expected);
+    const local = LOOPBACK.has(hotel) && LOOPBACK.has(url.hostname) &&
+      ['http:','https:'].includes(url.protocol);
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+        (!local && url.origin !== expected)) throw Error('invalid origin');
+    return url.origin;
+  } catch {
+    fail(503,'TRANSPORT_INTEROP_DISABLED','Alamat layanan rental belum dikonfigurasi dengan benar.');
+  }
+}
 // User-facing wording for the Contract 0.2 error codes a provider may return.
 const PROVIDER_MESSAGES={
   CONSENT_REQUIRED:'Persetujuan pengiriman data kontak diperlukan untuk reservasi kendaraan.',
@@ -23,13 +36,20 @@ const tokenReady=env=>typeof env.TRANSPORT_PARTNER_TOKEN==='string'&&env.TRANSPO
 const stateSet=new Set(['awaiting_payment','reserved','cancelled','expired']);
 const idValid=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(s);
 const codeSafe=s=>typeof s==='string'&&/^[A-Z0-9_]{1,60}$/.test(s)?s:'TRANSPORT_ERROR';
+const providerRejections = new Map([
+  [400,new Set(['CONSENT_REQUIRED','BAD_JSON','INVALID_CUSTOMER','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','INVALID_EXTERNAL_REF','INVALID_REQUEST','VALIDATION_ERROR'])],
+  [401,new Set(['UNAUTHORIZED','INVALID_TOKEN'])],
+  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE'])],
+  [415,new Set(['UNSUPPORTED_MEDIA_TYPE'])], [422,new Set(['INVALID_OFFER'])],
+  [503,new Set(['INTEROP_NOT_CONFIGURED'])]
+]);
 const isDefinite=e=>e instanceof ApiError&&e.status>=400&&e.status<500&&![408,429].includes(e.status);
 const now=()=>Date.now();
 const asObject=x=>x&&typeof x==='object'&&!Array.isArray(x);
 export function transportInterop(env){
   async function request(path,{method='GET',key,body,query}={}){
     if(!enabled(env)||!tokenReady(env))fail(503,'TRANSPORT_INTEROP_DISABLED','Reservasi rental langsung belum tersedia.');
-    const url=new URL('/api/v1/interop/'+path,originOf(env));
+    const url=new URL('/api/v1/interop/'+path,transportOrigin(env));
     if(query)url.search=new URLSearchParams(query).toString();
     let res,data;
     try{
@@ -40,7 +60,12 @@ export function transportInterop(env){
       const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('too large');
       data=JSON.parse(raw);if(!asObject(data))throw Error('invalid json');
     }catch{fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');}
-    if(!res.ok){const code=codeSafe(data.code);fail(res.status>=400&&res.status<500?res.status:502,code,PROVIDER_MESSAGES[code]||'Permintaan rental belum berhasil.');}
+    if(!res.ok){
+      const code=codeSafe(data.code);
+      if (!providerRejections.get(res.status)?.has(code))
+        fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');
+      fail(res.status,code,PROVIDER_MESSAGES[code]||'Permintaan rental ditolak penyedia.');
+    }
     return data;
   }
   function status(data){
@@ -133,7 +158,7 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
   try{
     row=await load(db,id);
     if(row.state==='RELEASE_PENDING'){await release();fail(409,row.error_code||'ROOM_UNAVAILABLE','Pesanan belum berhasil; kendaraan telah dilepas.');}
-    if(['RELEASED','HOLD_FAILED'].includes(row.state))fail(409,row.error_code||'INTEROP_UNAVAILABLE','Pesanan belum berhasil. Pilih kembali penawaran atau pesan kamar saja.');
+    if(['RELEASED','HOLD_FAILED'].includes(row.state))fail(409,row.error_code||'INTEROP_UNAVAILABLE',PROVIDER_MESSAGES[row.error_code]||'Pesanan belum berhasil. Pilih kembali penawaran atau pesan kamar saja.');
     let booking=await lookupHotel(roomKey);
     if(booking){
       if(!row.hotel_booking_id)await update({hotel_booking_id:booking.bookingId,state:'VEHICLE_CONFIRMATION_PENDING'});
@@ -150,9 +175,9 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
     }else{
       let held;
       if(!row.hold_id){
-        try{held=await client.createHold({offerId:rental.offerId,externalRef:external,consent:true,customer:{name:String(hotel.guestName).trim(),phone:String(hotel.guestPhone).trim()}},holdKey);}
+        try{held=await client.createHold({offerId:rental.offerId,externalRef:row.external_ref,consent:true,customer:{name:String(hotel.guestName).trim(),phone:String(hotel.guestPhone).trim()}},holdKey);}
         catch(e){
-          if(isDefinite(e)){await update({state:'HOLD_FAILED',error_code:codeSafe(e.code)});throw e;}
+          if(providerRejections.get(e.status)?.has(e.code)||e.code==='TRANSPORT_INTEROP_DISABLED'){await update({state:'HOLD_FAILED',error_code:codeSafe(e.code)});throw e;}
           fail(503,'HOLD_PENDING','Status kendaraan belum pasti. Ulangi permintaan yang sama.');
         }
         if(!matches(held,row))fail(503,'HOLD_PENDING','Referensi hold belum dapat dipastikan.');
