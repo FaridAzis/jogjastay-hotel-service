@@ -5,7 +5,7 @@ export async function checkStagingLodging(first,second) {
   const base='https://jogjastay-interop-02.jogjawisata.workers.dev/api/v1';
   async function call(path,token=first,body,idem){
     const headers={};if(token)headers.Authorization='Bearer '+token;
-    if(idem)headers['Idempotency-Key']=idem;
+    if(body)headers['Idempotency-Key']=idem||randomUUID();
     if(body)headers['Content-Type']='application/json';
     const r=await fetch(base+path,{redirect:'error',headers,method:body?'POST':'GET',...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(20000)});
     return {status:r.status,data:await r.json()};
