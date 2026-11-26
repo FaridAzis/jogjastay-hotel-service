@@ -1,6 +1,19 @@
 // Server-only draft adapter. Compare wire shape with the master Contract 0.2 before merge.
 import {ApiError} from './logic.mjs';
-const ORIGIN='https://jogjatrans-service.jogjawisata.workers.dev';
+const DEFAULT_ORIGIN='https://jogjatrans-service.jogjawisata.workers.dev';
+// TRANSPORT_ORIGIN lets staging/prod point at the right provider without a code change; https only (localhost allowed for tests).
+const originOf=env=>{
+  const raw=typeof env.TRANSPORT_ORIGIN==='string'&&env.TRANSPORT_ORIGIN?env.TRANSPORT_ORIGIN:DEFAULT_ORIGIN;
+  try{const u=new URL(raw);if(u.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(u.hostname))throw Error('insecure');return u.origin;}catch{return DEFAULT_ORIGIN;}
+};
+// User-facing wording for the Contract 0.2 error codes a provider may return.
+const PROVIDER_MESSAGES={
+  CONSENT_REQUIRED:'Persetujuan pengiriman data kontak diperlukan untuk reservasi kendaraan.',
+  HOLD_EXPIRED:'Penahanan kendaraan sudah kedaluwarsa. Pilih penawaran baru.',
+  HOLD_RELEASED:'Penahanan kendaraan sudah dilepas. Pilih penawaran baru.',
+  INVALID_OFFER:'Penawaran kendaraan sudah tidak berlaku. Pilih penawaran baru.',
+  NOT_AVAILABLE:'Kendaraan sudah tidak tersedia pada tanggal tersebut.'
+};
 const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
 const one=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -16,7 +29,7 @@ const asObject=x=>x&&typeof x==='object'&&!Array.isArray(x);
 export function transportInterop(env){
   async function request(path,{method='GET',key,body,query}={}){
     if(!enabled(env)||!tokenReady(env))fail(503,'TRANSPORT_INTEROP_DISABLED','Reservasi rental langsung belum tersedia.');
-    const url=new URL('/api/v1/interop/'+path,ORIGIN);
+    const url=new URL('/api/v1/interop/'+path,originOf(env));
     if(query)url.search=new URLSearchParams(query).toString();
     let res,data;
     try{
@@ -27,7 +40,7 @@ export function transportInterop(env){
       const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('too large');
       data=JSON.parse(raw);if(!asObject(data))throw Error('invalid json');
     }catch{fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');}
-    if(!res.ok)fail(res.status>=400&&res.status<500?res.status:502,codeSafe(data.code),'Permintaan rental belum berhasil.');
+    if(!res.ok){const code=codeSafe(data.code);fail(res.status>=400&&res.status<500?res.status:502,code,PROVIDER_MESSAGES[code]||'Permintaan rental belum berhasil.');}
     return data;
   }
   function status(data){
@@ -88,7 +101,7 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
   if(hotel.lookupMode!=='email'||!hotel.guestEmail||!hotel.guestName||!hotel.guestPhone)fail(400,'INVALID_CUSTOMER','Nama, email untuk akses reservasi kamar, dan nomor telepon rental wajib.');
   const db=env.DB,client=transportInterop(env);
   const id=await hash('hotel-transport-v1:'+key),fp=await hash(JSON.stringify({hotel,rental,dates}));
-  const external='JS-'+id,owner=crypto.randomUUID();
+  const external='JS-'+id.slice(0,32),owner=crypto.randomUUID();
   const holdKey='hold-'+id,roomKey='room-'+id,confirmKey='confirm-'+id,releaseKey='release-'+id;
   let row=await load(db,id);
   if(!row){

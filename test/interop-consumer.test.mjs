@@ -97,3 +97,20 @@ test('release timeout is durable and retry reconciles without a new hold',async(
  assert.equal(f.db.prepare('SELECT state FROM booking_interop_groups').get().state,'RELEASE_PENDING');
  f.restore();const b=await f.submit(k);assert.equal(b.status,409);assert.equal(f.holds.size,1);assert.equal(count(f,'bookings'),0);assert.equal([...f.holds.values()][0].reservationState,'cancelled');f.db.close();
 });
+test('externalRef respects the Contract 0.2 limit of 64 characters',async()=>{
+ const f=fixture();const a=await f.submit(key());assert.equal(a.status,201,JSON.stringify(a.data));
+ const ref=[...f.holds.values()][0].externalRef;assert.match(ref,/^[A-Za-z0-9_-]{1,64}$/);
+ f.db.close();
+});
+test('provider origin is configurable and https-only; contract error codes get specific wording',async()=>{
+ const f=fixture(),seen=[],inner=f.env.TRANSPORT_SERVICE.fetch;
+ f.env.TRANSPORT_ORIGIN='https://staging.transport.example.test';
+ f.env.TRANSPORT_SERVICE={fetch:async req=>{seen.push(new URL(req.url).origin);
+  if(req.method==='POST'&&new URL(req.url).pathname.endsWith('/holds'))return new Response(JSON.stringify({code:'CONSENT_REQUIRED'}),{status:400,headers:{'Content-Type':'application/json'}});
+  return inner(req);}};
+ await f.call('/interop/rental/capabilities');assert.equal(seen[0],'https://staging.transport.example.test');
+ const r=await f.submit(key());assert.equal(r.status,400);assert.equal(r.data.code,'CONSENT_REQUIRED');assert.match(r.data.message,/Persetujuan/);
+ f.env.TRANSPORT_ORIGIN='http://evil.example.test';seen.length=0;await f.call('/interop/rental/capabilities');
+ assert.equal(seen[0],'https://jogjatrans-service.jogjawisata.workers.dev');
+ f.db.close();
+});
