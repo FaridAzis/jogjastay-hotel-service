@@ -1,3 +1,5 @@
+import {peakUsage} from './room-inventory.mjs';
+import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
@@ -72,8 +74,13 @@ async function guardBooking(req,db,partner,id){
   if(b?.source!=='website'||!b.access_token_hash||await hash(tok)!==b.access_token_hash)denied();
   return b;
 }
-async function used(db,id,a,b){return (await one(db,"SELECT COUNT(*) n FROM bookings WHERE room_id=? AND status IN ('confirmed','checked_in') AND check_in_date<? AND check_out_date>?",id,b,a))?.n||0;}
-async function roomsWithDate(db,rows,a,b){if(!a&&!b)return rows.map(toRoom);const n=validRange(a,b,{allowPast:true});const usage=await all(db,"SELECT room_id,COUNT(*) n FROM bookings WHERE status IN ('confirmed','checked_in') AND check_in_date<? AND check_out_date>? GROUP BY room_id",b,a);const map=new Map(usage.map(x=>[x.room_id,x.n]));return rows.map(r=>({...toRoom(r),nights:n,unitsAvailable:Math.max(0,r.total_units-(map.get(r.id)||0)),totalPrice:n*r.price_per_night}));}
+async function roomsWithDate(db,rows,a,b){
+  if(!a&&!b)return rows.map(toRoom);
+  const nights=validRange(a,b,{allowPast:true});
+  const usage=await all(db,`SELECT r.id,${peakUsage} AS used FROM rooms r`,a,b);
+  const byRoom=new Map(usage.map(row=>[row.id,row.used]));
+  return rows.map(r=>({...toRoom(r),nights,unitsAvailable:Math.max(0,r.total_units-(byRoom.get(r.id)||0)),totalPrice:nights*r.price_per_night}));
+}
 async function searchBookings(db,q){let cond=[],args=[];for(const [key,col] of [['status','b.status'],['hotelId','b.hotel_id'],['source','b.source']])if(q.get(key)){cond.push(`${col}=?`);args.push(q.get(key));}if(q.get('q')){cond.push('(b.id LIKE ? OR b.guest_name LIKE ? OR b.guest_phone LIKE ? OR b.guest_email LIKE ?)');const term=new TextDecoder().decode(new TextEncoder().encode(q.get('q')).slice(0,45)).replace(/\uFFFD$/,'');for(let i=0;i<4;i++)args.push('%'+term+'%');}if(q.get('from')){cond.push('b.check_out_date>?');args.push(q.get('from'));}if(q.get('to')){cond.push('b.check_in_date<=?');args.push(q.get('to'));}const lim=Math.min(500,Math.max(1,+q.get('limit')||200));return (await all(db,`${BOOKING_SELECT} ${cond.length?'WHERE '+cond.join(' AND '):''} ORDER BY CASE WHEN b.status IN ('confirmed','checked_in') THEN 0 ELSE 1 END,b.check_in_date ASC,b.id DESC LIMIT ${lim}`,...args)).map(toBooking);}
 async function getActivity(db,target,limit=100){const n=Math.max(1,Math.min(+limit||100,500));return target?all(db,`SELECT * FROM activity_log WHERE target=? ORDER BY id DESC LIMIT ${n}`,target):all(db,`SELECT * FROM activity_log ORDER BY id DESC LIMIT ${n}`);}
 async function emitWebhook(env,ctx,event,payload){
@@ -96,8 +103,8 @@ async function createBooking(req,env,ctx,partner,body,sourceOverride){
   const result={bookingId:id,status:'confirmed',source,totalPrice:n*room.price_per_night,paymentState:'unpaid',...(paymentMethod?{paymentMethod}:{}),...(accessToken?{accessToken}:{})};
   // INSERT...SELECT menjadikan pemeriksaan kapasitas + insert satu operasi SQL atomik.
   const insert=`INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,guests,check_in_date,check_out_date,total_price,status,source,notes,access_token_hash,payment_method)
-  SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed',?,?,?,? FROM rooms r WHERE r.id=? AND r.hotel_id=? AND r.capacity>=? AND r.total_units>(SELECT COUNT(*) FROM bookings b WHERE b.room_id=r.id AND b.status IN ('confirmed','checked_in') AND b.check_in_date<? AND b.check_out_date>?)`;
-  const args=[id,hotelId,roomId,guestName,email,phone,guests,body.checkIn,body.checkOut,result.totalPrice,source,notes,accessToken?await hash(accessToken):null,paymentMethod,roomId,hotelId,guests,body.checkOut,body.checkIn];
+  SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed',?,?,?,? FROM rooms r WHERE r.id=? AND r.hotel_id=? AND r.capacity>=? AND r.total_units>${peakUsage}`;
+  const args=[id,hotelId,roomId,guestName,email,phone,guests,body.checkIn,body.checkOut,result.totalPrice,source,notes,accessToken?await hash(accessToken):null,paymentMethod,roomId,hotelId,guests,body.checkIn,body.checkOut];
   const idem=t(req.headers.get('idempotency-key'),128),scope=partner?.name||'website';
   if(req.headers.get('idempotency-key')?.length>128)fail(400,'VALIDATION_ERROR','Idempotency-Key terlalu panjang');
   let idKey=null,bodyHash=null;
@@ -427,7 +434,12 @@ async function handleAdmin(req,env,ctx,method,path,q,user){
   if(method==='POST'&&path==='/bookings')return createBooking(req,env,ctx,null,await requireBody(req),'walk-in');
   m=path.match(/^\/rooms\/([^/]+)$/);
   if(method==='POST'&&path==='/rooms'){needStaff(user,'admin');const f=await roomInput(db,await requireBody(req));const id=await nextId(db,'rooms','R');await run(db,`INSERT INTO rooms(id,${Object.keys(f).join(',')}) VALUES(?,${Object.keys(f).map(()=>'?').join(',')})`,id,...Object.values(f));await audit(env,actor,'room.create',id);return json(toRoom(await getRoom(db,id)),201);}
-  if(m){needStaff(user,'admin');const id=decodeURIComponent(m[1]);await getRoom(db,id);if(method==='PATCH'){const f=await roomInput(db,await requireBody(req),true);if(!Object.keys(f).length)fail(400,'VALIDATION_ERROR','Tidak ada perubahan');await run(db,`UPDATE rooms SET ${formFields(f)} WHERE id=?`,...Object.values(f),id);await audit(env,actor,'room.update',id);return json(toRoom(await getRoom(db,id)));}if(method==='DELETE'){const b=await one(db,'SELECT 1 ok FROM bookings WHERE room_id=? LIMIT 1',id);if(b)fail(409,'ROOM_IN_USE','Kamar punya riwayat booking; set stok ke 0');await run(db,'DELETE FROM rooms WHERE id=?',id);await audit(env,actor,'room.delete',id);return json({roomId:id,deleted:true});}}
+  if(m){needStaff(user,'admin');const id=decodeURIComponent(m[1]);await getRoom(db,id);if(method==='PATCH'){const f=await roomInput(db,await requireBody(req),true);if(!Object.keys(f).length)fail(400,'VALIDATION_ERROR','Tidak ada perubahan');const updated=await run(db,`UPDATE rooms SET ${formFields(f)} WHERE id=?
+      AND (? IS NULL OR hotel_id=? OR NOT EXISTS(SELECT 1 FROM lodging_holds WHERE room_id=rooms.id AND state='awaiting_payment' AND expires_at>unixepoch()*1000))
+      AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM room_inventory_commitments c WHERE c.room_id=rooms.id AND c.check_out_date>?
+        AND (SELECT COUNT(*) FROM room_inventory_commitments d WHERE d.room_id=c.room_id AND d.check_in_date<=MAX(c.check_in_date,?) AND d.check_out_date>MAX(c.check_in_date,?))>?))`,
+      ...Object.values(f),id,f.hotel_id??null,f.hotel_id??null,f.total_units??null,localToday(),localToday(),localToday(),f.total_units??null);
+    if(!updated.meta.changes)fail(409,'ROOM_IN_USE','Perubahan bertentangan dengan reservasi atau hold aktif');await audit(env,actor,'room.update',id);return json(toRoom(await getRoom(db,id)));}if(method==='DELETE'){const b=await one(db,'SELECT 1 ok FROM bookings WHERE room_id=? UNION ALL SELECT 1 FROM lodging_holds WHERE room_id=? LIMIT 1',id,id);if(b)fail(409,'ROOM_IN_USE','Kamar punya riwayat booking; set stok ke 0');await run(db,'DELETE FROM rooms WHERE id=?',id);await audit(env,actor,'room.delete',id);return json({roomId:id,deleted:true});}}
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='POST'&&path==='/hotels'){needStaff(user,'admin');const f=await hotelInput(await requireBody(req));const id=await nextId(db,'hotels','H');await run(db,`INSERT INTO hotels(id,${Object.keys(f).join(',')}) VALUES(?,${Object.keys(f).map(()=>'?').join(',')})`,id,...Object.values(f));await audit(env,actor,'hotel.create',id);return json(toHotel(await getHotel(db,id)),201);}
   if(m){needStaff(user,'admin');const id=decodeURIComponent(m[1]);await getHotel(db,id);if(method==='PATCH'){const f=await hotelInput(await requireBody(req),true);if(!Object.keys(f).length)fail(400,'VALIDATION_ERROR','Tidak ada perubahan');await run(db,`UPDATE hotels SET ${formFields(f)} WHERE id=?`,...Object.values(f),id);await audit(env,actor,'hotel.update',id);return json(toHotel(await getHotel(db,id)));}}
@@ -477,7 +489,8 @@ export default {
     const user=pathname.startsWith('/api/v1/admin/')||pathname.startsWith('/api/v1/auth/')?await staffFromCookie(req,env.DB):null;
     const partner=api.startsWith('/auth/')||api.startsWith('/admin/')?null:await partnerFromRequest(req,env.DB);
     let result;
-    if(pathname.startsWith('/api/v1/auth/'))result=await handleAuth(req,env,method,api.slice('/auth'.length),user);
+    if(pathname.startsWith('/api/v1/')&&lodgingRoute.test(api))result=await handleLodging(req,env,partner,api,requireBody);
+    else if(pathname.startsWith('/api/v1/auth/'))result=await handleAuth(req,env,method,api.slice('/auth'.length),user);
     else if(pathname.startsWith('/api/v1/admin/'))result=await handleAdmin(req,env,ctx,method,api.slice('/admin'.length),q,user);
     else if(pathname.startsWith('/api/v1/partner/'))result=await handlePartner(req,env,method,api.slice('/partner'.length),q,partner);
     else if(pathname.startsWith('/api/v1/')||/^(\/hotels|\/rooms|\/regions|\/hotel-bookings|\/policy)(\/|$)/.test(pathname))result=await handlePublic(req,env,ctx,method,api,q,partner);

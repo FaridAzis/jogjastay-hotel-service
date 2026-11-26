@@ -1,0 +1,156 @@
+import {ApiError, validRange, toRoom} from './logic.mjs';
+import {peakUsage} from './room-inventory.mjs';
+import {semanticRegion, REGION_CONCEPTS} from './semantic.mjs';
+
+export const lodgingRoute = /^\/interop\/(capabilities|offers|holds(?:\/[\w-]+(?:\/(?:confirm|release))?)?)$/;
+const fail = (status, code, message) => { throw new ApiError(status, code, message); };
+const encoder = new TextEncoder();
+const json = (body, status=200) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}});
+const iso = ms => new Date(ms).toISOString();
+const clock = "CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)";
+const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const decode = text => Uint8Array.from(atob(text.replaceAll('-','+').replaceAll('_','/')), c=>c.charCodeAt(0));
+const hmac = secret => crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+
+async function signOffer(key, fields) {
+  const payload = base64(encoder.encode(JSON.stringify(fields)));
+  return payload+'.'+base64(await crypto.subtle.sign('HMAC',key,encoder.encode(payload)));
+}
+async function verifyOffer(key,id,partner) {
+  try {
+    const [payload,signature,extra] = id.split('.');
+    if(extra===undefined && await crypto.subtle.verify('HMAC',key,decode(signature),encoder.encode(payload))) {
+      const [owner,room,hotel,start,end,nightly,expiry] = JSON.parse(new TextDecoder().decode(decode(payload)));
+      if(owner===partner && expiry>Date.now()) return {room,hotel,start,end,nightly,expiry,nights:validRange(start,end)};
+    }
+  } catch {}
+  fail(422,'INVALID_OFFER','Penawaran kamar tidak berlaku. Muat ulang penawaran.');
+}
+function positive(value,fallback) {
+  if(value===null)return fallback;
+  if(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(Number(value)))fail(400,'INVALID_FILTER','Filter jumlah tidak valid.');
+  return Number(value);
+}
+
+async function offers(req,db,partner,key) {
+  const q=new URL(req.url).searchParams;
+  const start=q.get('startDate'),end=q.get('endDate'),nights=validRange(start,end);
+  const quantity=positive(q.get('quantity')??q.get('units'),1),limit=positive(q.get('limit'),250);
+  const region=q.get('regionId'),city=region?(REGION_CONCEPTS.find(r=>r.conceptId===region)??semanticRegion(region))?.hotelLabel:null;
+  if((region&&!city)||(q.has('entityType')&&q.get('entityType')!=='lodging'))fail(400,'INVALID_FILTER','Jenis sumber atau wilayah tidak sesuai.');
+  const now=Date.now(), expiry=now+300000, result=[];
+  if(quantity===1){
+    const rows=await db.prepare(`SELECT * FROM (SELECT r.*,h.name AS hotel_name,h.city AS hotel_city,
+      r.total_units-${peakUsage} AS remaining FROM rooms r JOIN hotels h ON h.id=r.hotel_id
+      WHERE (? IS NULL OR h.city=?) AND (? IS NULL OR r.id=?)) WHERE remaining>0 ORDER BY id LIMIT ?`)
+      .bind(start,end,city,city,q.get('resourceId'),q.get('resourceId'),limit).all();
+    for(const r of rows.results){
+      const room=toRoom(r),total=r.price_per_night*nights;
+      result.push({provider:'hotel',entityType:'lodging',resourceId:r.id,regionId:room.regionId,name:r.hotel_name+' — '+r.room_type,
+        offerId:await signOffer(key,[partner,r.id,r.hotel_id,start,end,r.price_per_night,expiry]),
+        startDate:start,endDate:end,period:{startDate:start,endDate:end},expiresAt:iso(expiry),
+        price:r.price_per_night,priceUnit:'night',totalPrice:total,currency:'IDR',priceType:'SIMULATED',simulation:true,
+        units:1,quantity:1,remaining:r.remaining,unitsAvailable:r.remaining,location:{lat:null,lng:null},
+        attributes:{hotelId:r.hotel_id,roomId:r.id,capacity:r.capacity}});
+    }
+  }
+  return json({provider:'hotel',generatedAt:iso(now),offers:result});
+}
+
+const snapshotQuery = `SELECT h.*,b.payment_status,b.status AS booking_status FROM lodging_holds h
+ LEFT JOIN bookings b ON b.id=h.booking_id`;
+function snapshot(h) {
+  const reserved=h.state==='reserved';
+  const state=h.booking_status==='cancelled'?'cancelled':h.state;
+  return {provider:'hotel',entityType:'lodging',holdId:h.id,externalRef:h.external_ref,offerId:h.offer_id,
+    resourceId:h.room_id,startDate:h.check_in_date,endDate:h.check_out_date,quantity:1,
+    reservationState:state,paymentState:h.payment_status||'unpaid',fulfillmentState:reserved?h.booking_status:'not_assigned',
+    expiresAt:iso(h.expires_at),totalPrice:h.total_price,currency:'IDR',priceType:'SIMULATED',simulation:true,
+    voucher:reserved?{code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
+      note:'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
+      totalPrice:h.total_price,currency:'IDR'}:null};
+}
+function textField(v,max) {return typeof v==='string'&&v.length<=max&&v.trim().length>0;}
+function holdInput(body) {
+  if(body.consent!==true)fail(400,'CONSENT_REQUIRED','Persetujuan tamu diperlukan.');
+  if((body.quantity??1)!==1)fail(400,'INVALID_QUANTITY','Satu kamar per hold.');
+  const {customer,externalRef,offerId,notes}=body;
+  if(!textField(externalRef,64)||!textField(offerId,2048)||!textField(customer?.name,120)||!textField(customer?.phone,50)
+    ||(customer.email!=null&&!textField(customer.email,255))||(notes!=null&&typeof notes!=='string')||(notes?.length??0)>500
+    ||Object.keys(body).some(k=>!['offerId','quantity','externalRef','consent','customer','notes'].includes(k))
+    ||Object.keys(customer).some(k=>!['name','phone','email'].includes(k)))fail(400,'INVALID_HOLD','Data hold atau tamu tidak valid.');
+  return [offerId,externalRef,1,customer.name,customer.phone,customer.email??null,notes??null];
+}
+async function createHold(req,db,partner,key,readBody) {
+  const idem=req.headers.get('Idempotency-Key')||'';
+  if(!/^[A-Za-z0-9_-]{16,100}$/.test(idem))fail(400,'INVALID_IDEMPOTENCY_KEY','Gunakan Idempotency-Key yang valid.');
+  const body=await readBody(req), normalized=holdInput(body);
+  const fingerprint=base64(await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify(normalized))));
+  const lookup=()=>db.prepare(snapshotQuery+' WHERE h.partner_id=? AND (h.idempotency_key=? OR h.external_ref=?)')
+    .bind(partner,idem,body.externalRef).first();
+  function replay(h){
+    if(h.fingerprint!==fingerprint||h.idempotency_key!==idem)fail(409,'IDEMPOTENCY_CONFLICT','Kunci atau referensi telah dipakai.');
+    return json(snapshot(h));
+  }
+  const old=await lookup();
+  if(old)return replay(old);
+  const o=await verifyOffer(key,body.offerId,partner),id='LH-'+crypto.randomUUID();
+  const insert=await db.prepare(`INSERT INTO lodging_holds
+    (id,partner_id,idempotency_key,fingerprint,external_ref,offer_id,hotel_id,room_id,check_in_date,check_out_date,total_price,state,expires_at,booking_id,customer_name,customer_phone)
+    SELECT ?,?,?,?,?,?,r.hotel_id,r.id,?,?,?,'awaiting_payment',${clock}+900000,?,?,? FROM rooms r
+    WHERE r.id=? AND r.hotel_id=? AND r.price_per_night=? AND ${clock}<? AND r.total_units>${peakUsage}
+    ON CONFLICT DO NOTHING`).bind(id,partner,idem,fingerprint,body.externalRef,body.offerId,o.start,o.end,o.nightly*o.nights,
+      'HB-'+Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('').toUpperCase(),body.customer.name,body.customer.phone,
+      o.room,o.hotel,o.nightly,o.expiry,o.start,o.end).run();
+  const h=await lookup();
+  if(insert.meta.changes&&h)return json(snapshot(h),201);
+  if(h)return replay(h);
+  const current=await db.prepare('SELECT price_per_night,hotel_id FROM rooms WHERE id=?').bind(o.room).first();
+  if(!current||current.price_per_night!==o.nightly||current.hotel_id!==o.hotel||o.expiry<=Date.now())fail(422,'INVALID_OFFER','Harga atau penawaran telah berubah.');
+  fail(409,'NOT_AVAILABLE','Kamar tidak tersedia pada tanggal tersebut.');
+}
+
+async function manage(db,partner,id,action) {
+  const where=' WHERE id=? AND partner_id=?';
+  if(action==='confirm'){
+    // D1 executes the whole batch in one transaction, so inventory has exactly one owner.
+    await db.batch([
+      db.prepare(`UPDATE lodging_holds SET state='reserved' ${where} AND state='awaiting_payment' AND expires_at>${clock}`).bind(id,partner.id),
+      db.prepare(`INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_phone,check_in_date,check_out_date,total_price,source)
+        SELECT booking_id,hotel_id,room_id,customer_name,customer_phone,check_in_date,check_out_date,total_price,?
+        FROM lodging_holds ${where} AND state='reserved' AND customer_name IS NOT NULL`).bind(partner.name,id,partner.id),
+      db.prepare("UPDATE lodging_holds SET customer_name=NULL,customer_phone=NULL"+where+" AND state='reserved'").bind(id,partner.id)
+    ]);
+  }
+  if(action==='release')await db.prepare(`UPDATE lodging_holds SET state='cancelled',customer_name=NULL,customer_phone=NULL
+    ${where} AND state='awaiting_payment' AND expires_at>${clock}`).bind(id,partner.id).run();
+  await expire(db);
+  const h=await db.prepare(snapshotQuery+' WHERE h.id=? AND h.partner_id=?').bind(id,partner.id).first();
+  if(!h)fail(404,'NOT_FOUND','Hold tidak ditemukan.');
+  if(action==='confirm'&&h.state==='expired')fail(409,'HOLD_EXPIRED','Hold kamar kedaluwarsa.');
+  if(action==='confirm'&&h.state==='cancelled')fail(409,'HOLD_RELEASED','Hold kamar telah dilepas.');
+  if(action==='release'&&h.state==='reserved')fail(409,'ALREADY_CONFIRMED','Reservasi telah dikonfirmasi.');
+  return json(snapshot(h));
+}
+function expire(db){
+  return db.prepare(`UPDATE lodging_holds SET state='expired', customer_name=NULL, customer_phone=NULL
+    WHERE state='awaiting_payment' AND expires_at<=${clock}`).bind().run();
+}
+export async function handleLodging(req,env,partner,path,readBody) {
+  if(!partner||!/^Bearer\s+\S+$/i.test(req.headers.get('Authorization')||''))fail(401,'UNAUTHORIZED','Token mitra diperlukan.');
+  if(env.LODGING_INTEROP_ENABLED!=='true'||(env.LODGING_OFFER_SIGNING_KEY||'').length<32)
+    fail(503,'INTEROP_NOT_CONFIGURED','Penyedia kamar belum diaktifkan.');
+  const [, ,route,id,action]=path.split('/');
+  if(route==='capabilities'&&req.method==='GET'){
+    await env.DB.prepare('SELECT id FROM lodging_holds LIMIT 1').bind().first();
+    return json({contract:'0.2.0',provider:'hotel',entityTypes:['lodging'],holds:true,durableStorage:true,holdTtlMinutes:15,
+      endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:false});
+  }
+  if(route==='offers'&&req.method==='GET')return offers(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY));
+  if(route==='holds'&&!id&&req.method==='POST'){
+    await expire(env.DB);
+    return createHold(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY),readBody);
+  }
+  if(route==='holds'&&id&&req.method===(action?'POST':'GET'))return manage(env.DB,partner,id,action);
+  fail(405,'METHOD_NOT_ALLOWED','Metode tidak tersedia untuk rute ini.');
+}
