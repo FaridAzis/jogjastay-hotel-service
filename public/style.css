@@ -480,3 +480,47 @@ input, select { min-width: 0; max-width: 100%; }
 #rentalCheckoutSummary{margin-top:0}
 #rentalCheckoutSummary .booking-addon-actions{margin:0}
 #rentalCheckoutSummary button{white-space:normal;text-align:center}
+
+/* Checkout: one clear flow, live cost breakdown, mobile-safe controls. */
+.checkout-layout{grid-template-columns:minmax(0,32%) minmax(0,1fr)}
+.checkout-layout .bm-side{min-width:0;align-self:start;position:sticky;top:0;border-radius:24px 0 20px 0;overflow:hidden}
+.checkout-layout .bm-side img{aspect-ratio:16/10}
+.checkout-layout .bm-side-body{padding:20px;gap:10px}
+.checkout-side-note,.checkout-section-note{font-size:.8rem;color:var(--ink-2);margin:0;line-height:1.5}
+.checkout-layout .bm-form{min-width:0;padding:26px 28px 28px}
+.checkout-progress{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0 38px 22px 0;text-align:center;font-size:.73rem;font-weight:600;color:var(--ink-2)}
+.checkout-progress span{padding:8px 3px;border-bottom:2px solid var(--line);overflow-wrap:anywhere}
+.checkout-progress [aria-current=step]{color:var(--brand);border-color:var(--brand);background:var(--brand-soft);border-radius:8px 8px 0 0}
+.checkout-section{display:grid;gap:12px;border:1px solid var(--line);padding:16px;border-radius:16px;min-width:0}
+.checkout-section h3,.checkout-group-title{font-family:var(--sans);font-size:1rem;font-weight:700;line-height:1.4}
+.checkout-group-title{display:flex;align-items:center;justify-content:space-between;margin:6px 0 0}
+.checkout-group-title small,.checkout-optional{font-family:var(--sans);font-size:.72rem;font-weight:600;color:var(--ink-2);background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:3px 8px;white-space:nowrap}
+.checkout-layout .booking-addon{margin:0;padding:15px;background:var(--tint);min-width:0}
+.checkout-layout .booking-addon h3,.checkout-layout .booking-addon summary{font-family:var(--sans);font-size:1rem;font-weight:700}
+.checkout-layout .booking-addon summary{cursor:pointer;padding:4px 0;line-height:1.6}
+.checkout-layout .booking-addon summary .checkout-optional{margin-left:6px}
+.checkout-layout .booking-addon[open] summary{margin-bottom:12px}
+.checkout-layout .booking-addon h3{display:flex;justify-content:space-between;align-items:center}
+.checkout-layout .booking-addon-actions .btn{min-height:44px;white-space:normal}
+.checkout-layout .form input:not([type=checkbox]),.checkout-layout .form select{min-height:44px;font-size:16px;min-width:0}
+.checkout-layout .form .interest-check input{width:18px;height:18px;flex:none;padding:0}
+.checkout-layout .form .interest-check{align-items:flex-start}
+.checkout-review{background:var(--surface);border-color:var(--line)}
+.checkout-cost{display:grid;gap:10px;min-width:0;font-variant-numeric:tabular-nums}
+.checkout-cost-line,.checkout-cost-estimate,.checkout-cost-due{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;font-size:.87rem}
+.checkout-cost-line>span,.checkout-cost-due>span{min-width:0;overflow-wrap:anywhere}
+.checkout-cost-line small,.checkout-cost-due small{display:block;color:var(--ink-2);font-size:.72rem;line-height:1.4}
+.checkout-cost-line b,.checkout-cost-estimate b,.checkout-cost-due strong{flex-shrink:0;white-space:nowrap}
+.checkout-cost-estimate{border-top:1px dashed var(--line);padding-top:10px;font-weight:600}
+.checkout-cost-due{padding:12px;border-radius:10px;background:var(--brand-soft);color:var(--brand);font-weight:700;align-items:center}
+.checkout-cost-due strong{font-size:1.08rem}
+.checkout-demo-note{background:var(--tint);padding:10px 12px;border-radius:9px;font-size:.75rem;color:var(--ink-2)}
+.checkout-next-note{text-align:center}
+#bookErr:empty{display:none}
+.checkout-layout #bookBtn,.checkout-success .btn,.checkout-payment .btn{white-space:normal;min-height:44px;text-align:center}
+.checkout-success .checkout-progress,.checkout-payment .checkout-progress{margin-right:24px}
+.checkout-pay-next{text-align:left;border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:18px;background:var(--tint)}
+.checkout-pay-next h3{margin-bottom:6px}.checkout-pay-next p{font-size:.85rem;margin-bottom:12px}.checkout-pay-next .btns{display:grid;gap:8px}
+.checkout-payment .check{display:grid;place-items:center;width:52px;height:52px;background:var(--ok-soft);border-radius:50%;margin-bottom:12px}.checkout-payment .check svg{width:28px;height:28px;stroke:var(--ok);stroke-width:3;fill:none}
+@media(max-width:760px){.checkout-layout{grid-template-columns:1fr}.checkout-layout .bm-side{position:static;border-radius:0;display:grid;grid-template-columns:84px minmax(0,1fr);padding:14px;gap:12px;align-items:start}.checkout-layout .bm-side img{aspect-ratio:1;object-fit:cover;border-radius:12px}.checkout-layout .bm-side-body{padding:0;gap:7px}.checkout-layout .bm-side .specs,.checkout-layout .bm-side .facilities,.checkout-side-note{display:none}.checkout-layout .bm-side .summary{padding:8px 0;margin:0;font-size:.8rem;background:none}.checkout-layout .bm-side h3{font-size:1.15rem}.checkout-layout .bm-form{padding:18px 14px 24px}.checkout-section{padding:12px}.checkout-layout .booking-addon{padding:12px}.checkout-cost-due{padding:10px}.checkout-cost-due strong{font-size:1rem}.checkout-progress{margin-right:0}.checkout-layout .booking-addon-actions .btn{flex:1}.checkout-payment{padding:24px 16px}.checkout-success .checkout-progress,.checkout-payment .checkout-progress{margin-right:28px}}
+@media(max-width:360px){.checkout-cost-line,.checkout-cost-estimate,.checkout-cost-due{flex-wrap:wrap}.checkout-cost-due strong{width:100%}}
