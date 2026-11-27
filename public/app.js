@@ -552,14 +552,14 @@ $('#searchForm').addEventListener('submit', (e) => {
 // ---------- Booking ----------
 
 function rentalPickerMarkup(){
-  return '<div class="rental-picker"><div class="row2"><label class="field"><span>Jenis kendaraan</span><select data-rental-kind><option value="">Tidak perlu kendaraan</option><option value="mobil">Mobil</option><option value="motor">Motor</option></select></label><label class="field" data-driver-field hidden><span>Layanan</span><select data-rental-driver><option value="false">Lepas kunci</option><option value="true">Dengan sopir</option></select></label></div><label class="field"><span>Model kendaraan</span><select data-rental-model disabled><option value="">Pilih jenis kendaraan dahulu</option></select></label><p class="hint" data-rental-info role="status">Opsional. Tarif rental simulasi; harga dan ketersediaan diperiksa ulang di JogjaTrans.</p></div>';
+  return '<div class="rental-picker"><div class="row2"><label class="field"><span>Jenis kendaraan</span><select data-rental-kind><option value="">Tanpa kendaraan</option><option value="mobil">Mobil</option><option value="motor">Motor</option></select></label><label class="field" data-driver-field hidden><span>Layanan</span><select data-rental-driver><option value="false">Lepas kunci</option><option value="true">Dengan sopir</option></select></label></div><label class="field"><span>Pilih kendaraan</span><select data-rental-model disabled><option value="">Pilih jenis kendaraan dulu</option></select></label><p class="hint" data-rental-info role="status">Harga dan ketersediaan kendaraan akan kami cek lagi saat kamu memesan.</p></div>';
 }
 function mountRentalPicker(root,stay,initial=null,onChange=()=>{},getInteropMode=()=>false){
   const kind=root.querySelector('[data-rental-kind]'),driver=root.querySelector('[data-rental-driver]'),driverField=root.querySelector('[data-driver-field]'),model=root.querySelector('[data-rental-model]'),info=root.querySelector('[data-rental-info]');
   let vehicles=[],selected=initial,seq=0,loading=false,valid=true;
   function display(){
-    if(selected)info.textContent=selected.name+' · '+(selected.withDriver?'Dengan sopir':'Lepas kunci')+' · Estimasi simulasi '+rupiah(selected.totalPrice)+' ('+selected.startDate+' – '+selected.endDate+'). Harga rental terpisah.';
-    else info.textContent=kind.value?'Pilih model kendaraan yang tersedia (tarif simulasi).':getInteropMode()?'Opsional. Reservasi kendaraan langsung melalui JogjaStay; bayar saat pengambilan.':'Opsional. Pesan dan bayar kendaraan di JogjaTrans.';
+    if(selected)info.textContent=selected.name+' · '+(selected.withDriver?'Dengan sopir':'Lepas kunci')+' · Estimasi simulasi '+rupiah(selected.totalPrice)+' ('+selected.startDate+' – '+selected.endDate+'). Harga akan dikonfirmasi saat pemesanan.';
+    else info.textContent=kind.value?'Pilih kendaraan yang cocok untuk perjalananmu.':getInteropMode()?'Pilih kendaraan jika kamu membutuhkannya.':'Kamu bisa melanjutkan tanpa memilih kendaraan.';
     onChange(selected);
   }
   async function load(keep=false){
@@ -568,13 +568,13 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{},getInteropMode
     if(!keep)selected=null;
     vehicles=[];model.disabled=true;loading=false;valid=true;
     if(!kind.value){model.innerHTML='<option value="">Tidak ada kendaraan dipilih</option>';display();return;}
-    loading=true;display();info.textContent='Memuat katalog JogjaTrans…';model.innerHTML='<option value="">Memuat kendaraan…</option>';
+    loading=true;display();info.textContent='Mencari kendaraan yang tersedia…';model.innerHTML='<option value="">Memuat kendaraan…</option>';
     try{
       const q=new URLSearchParams({...stay,type:kind.value,withDriver:driver.value});
       const data=await api((getInteropMode()?'/interop/rental/offers?':'/integrations/rentals?')+q);
       if(current!==seq||!root.isConnected)return;
       vehicles=Array.isArray(data.vehicles)?data.vehicles:[];
-      model.innerHTML='<option value="">Pilih kendaraan (opsional)</option>'+vehicles.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.name)+' — '+rupiah(v.totalPrice)+'</option>').join('');
+      model.innerHTML='<option value="">Pilih kendaraan</option>'+vehicles.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.name)+' — '+rupiah(v.totalPrice)+'</option>').join('');
       model.disabled=false;
       if(selected){
         const fresh=vehicles.find(v=>v.id===selected.id);
@@ -597,7 +597,7 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{},getInteropMode
   return {get:()=>selected,ready:()=>!loading&&valid,clear:()=>{kind.value='';load();}};
 }
 function partnerPanelMarkup(lockRental=false){
-  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalanan (opsional)</h3><p>Pilih satu kendaraan dan maksimal tiga destinasi. Pembayaran simulasi tersedia dari JogjaStay jika provider siap; status layanan tetap dicatat terpisah.</p>'+(lockRental?'<p>Reservasi kendaraan terhubung dengan pesanan ini. Statusnya ditampilkan terpisah.</p>':'<h4>Rental kendaraan</h4>'+rentalPickerMarkup()+'<div data-rental-link></div>')+'<h4>Wisata di wilayah hotel</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="'+PARTNER_APPS.itinerary+'" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
+  return '<section class="partner-interests" aria-label="Layanan tambahan"><h3>Lengkapi perjalananmu</h3><p>Tambahkan kendaraan atau tempat wisata yang ingin kamu kunjungi. Kamu bisa melihat status setiap layanan di reservasi ini.</p>'+(lockRental?'<p>Reservasi kendaraan terhubung dengan pesanan ini. Statusnya ditampilkan terpisah.</p>':'<h4>Mau sekalian sewa kendaraan?</h4>'+rentalPickerMarkup()+'<div data-rental-link></div>')+'<h4>Mau menjelajahi sekitar hotel?</h4><div data-wisata-choices class="booking-wisata-list" aria-live="polite">Memuat rekomendasi…</div><button type="button" class="btn btn-primary" data-save-interests>Simpan pilihan</button><p class="hint" data-interests-status role="status">Pilihan tidak mengubah biaya kamar.</p><h4>Ingin paket perjalanan terpadu?</h4><p>Buka JogjaTrip untuk menyusun paket baru dengan konteks hotel dan tanggal. Periksa kembali pilihan di JogjaTrip. Reservasi ini tidak dipindahkan atau dipesan ulang otomatis.</p><a class="btn btn-light" data-bundling-link href="'+PARTNER_APPS.itinerary+'" target="_blank" rel="noopener noreferrer">Paket Bundling di JogjaTrip ↗</a></section>';
 }
 async function mountPartnerInterests(root,stay,hotelId,bookingId,email,initial=null,lockRental=false){
   if(!root)return;
@@ -703,12 +703,12 @@ function openBooking(r) {
               `<option value="${n}" ${n === Math.min(state.guests, r.capacity) ? 'selected' : ''}>${n} orang</option>`).join('')}</select>
           </label>
           </section>
-          <h3 class="checkout-group-title">Layanan tambahan <small>Opsional</small></h3>
-          <details class="booking-addon" id="preBookingRental" hidden><summary>Rental kendaraan <span class="checkout-optional">Opsional</span></summary><p data-rental-flow>Pilih mobil atau motor dan periksa ketersediaan.</p>${rentalPickerMarkup()}<label class="interest-check" data-rental-consent-wrap hidden><input type="checkbox" name="rentalConsent"><span>Saya setuju nama dan nomor telepon dikirim ke JogjaTrans untuk reservasi kendaraan. Status pembayaran kendaraan ditampilkan terpisah.</span></label></details><p class="hint" id="rentalCapabilityNote" hidden></p>
+          <h3 class="checkout-group-title">Lengkapi perjalananmu <small>Opsional</small></h3>
+          <details class="booking-addon" id="preBookingRental" hidden><summary>Mau sekalian sewa kendaraan?</summary><p>Jelajahi Jogja lebih leluasa dengan mobil atau motor pilihanmu.</p><p class="hint" data-rental-flow>Harga dan ketersediaan akan kami cek saat kamu memesan.</p>${rentalPickerMarkup()}<label class="interest-check" data-rental-consent-wrap hidden><input type="checkbox" name="rentalConsent"><span>Saya setuju nama dan nomor telepon dikirim ke JogjaTrans untuk reservasi kendaraan. Status pembayaran kendaraan ditampilkan terpisah.</span></label></details><p class="hint" id="rentalCapabilityNote" hidden></p>
           <section class="booking-addon" aria-label="Rencana wisata tambahan">
-            <h3>Wisata <span class="checkout-optional">Opsional</span></h3>
-            <p id="wisataCheckoutNote">Cek harga dan kuota tiket. Kesiapan pembayaran wisata sedang diperiksa.</p>
-            <label class="field"><span>Tempat wisata</span>
+            <h3>Mau tambah wisata?</h3>
+            <p>Temukan tempat seru untuk dikunjungi selama menginap di Jogja.</p><p class="hint" id="wisataCheckoutNote">Kami sedang memeriksa apakah tiket bisa langsung kamu bayar di sini.</p>
+            <label class="field"><span>Destinasi wisata</span>
               <select id="addonDestination" disabled><option value="">Memuat destinasi wisata…</option></select>
             </label>
             <div class="row2">
@@ -716,18 +716,18 @@ function openBooking(r) {
               <label class="field"><span>Jumlah tiket</span><input type="number" id="addonQty" min="1" max="20" value="${Math.min(state.guests,20)}"></label>
             </div>
             <div class="booking-addon-actions">
-              <button type="button" class="btn btn-light" id="addonCheck" disabled>Cek harga &amp; kuota</button>
-              <button type="button" class="btn btn-primary" id="addonApply" hidden>Tambah ke rencana</button>
+              <button type="button" class="btn btn-light" id="addonCheck" disabled>Cek harga &amp; ketersediaan</button>
+              <button type="button" class="btn btn-primary" id="addonApply" hidden>Tambahkan wisata</button>
             </div>
             <div id="addonFeedback" class="booking-addon-feedback" role="status" aria-live="polite">Memuat pilihan wisata…</div>
             <div id="addonCostSummary" class="booking-addon-summary"></div>
           </section>
           <section class="booking-addon-summary" id="rentalCheckoutSummary" aria-label="Pilihan rental" hidden>
-            <div><span>Rental kendaraan (opsional)</span><b data-rental-summary-name></b></div>
+            <div><span>Kendaraan pilihanmu</span><b data-rental-summary-name></b></div>
             <small data-rental-summary-status></small>
-            <p class="hint" id="rentalPayNowWrap" hidden>Rental masuk total pembayaran JogjaStay pada langkah berikutnya.</p>
+            <p class="hint" id="rentalPayNowWrap" hidden>Biaya kendaraan ikut masuk ke total pembayaranmu.</p>
             <div class="booking-addon-actions">
-              <button type="button" class="btn btn-light btn-sm" id="editCheckoutRental">Lengkapi rental</button>
+              <button type="button" class="btn btn-light btn-sm" id="editCheckoutRental">Lengkapi pilihan</button>
               <button type="button" class="btn btn-light btn-sm" id="removeCheckoutRental">Hapus rental — pesan kamar saja</button>
             </div>
           </section>
@@ -804,9 +804,9 @@ function openBooking(r) {
   api('/interop/wisata/capabilities').then(cap=>{
     if(!form.isConnected)return;
     wisataPaymentAvailable=cap.bookingAvailable===true;
-    form.querySelector('#wisataCheckoutNote').textContent=wisataPaymentAvailable?'Tiket pilihan masuk pembayaran JogjaStay.':'Pembayaran wisata belum tersedia dari mitra. Pilihan hanya rencana dan tidak ditagihkan.';
+    form.querySelector('#wisataCheckoutNote').textContent=wisataPaymentAvailable?'Biaya tiket pilihanmu akan ikut masuk ke total pembayaran di sini.':'Kamu tetap bisa menambahkan rencana wisata. Untuk saat ini, tiket belum bisa dibayar di JogjaStay.';
     renderAddonSummary();
-  }).catch(()=>{if(form.isConnected)form.querySelector('#wisataCheckoutNote').textContent='Pembayaran wisata belum tersedia. Pilihan hanya rencana.';});
+  }).catch(()=>{if(form.isConnected)form.querySelector('#wisataCheckoutNote').textContent='Untuk saat ini, tiket belum bisa dibayar di JogjaStay. Kamu tetap bisa merencanakan kunjungan.';});
   phone.addEventListener('input',()=>syncRentalSummary(rentalPicker.get()));
   api('/interop/rental/capabilities').then(cap=>{
     if(!form.isConnected)return;
@@ -818,7 +818,7 @@ function openBooking(r) {
       return;
     }
     rentalRoot.hidden=false;
-    if(interopMode)rentalRoot.querySelector('[data-rental-flow]').textContent=rentalPaymentAvailable?'Pilih kendaraan dan setujui pengiriman kontak. Rental akan masuk total pembayaran.':'Pilih kendaraan yang tersedia; pembayaran rental langsung belum aktif.';
+    if(interopMode)rentalRoot.querySelector('[data-rental-flow]').textContent=rentalPaymentAvailable?'Biaya kendaraan pilihanmu akan ikut masuk ke total pembayaran di sini.':'Kamu bisa memesan kendaraan di sini, tetapi pembayarannya belum tersedia.';
   }).catch(()=>{if(form.isConnected)rentalRoot.hidden=false;});
 
   const addonState = { destinations: [], quote: null, chosen: null, request: 0 };
@@ -834,16 +834,16 @@ function openBooking(r) {
     checkoutWisata=choice;renderCheckoutCost();
     addonSummary.innerHTML = choice
       ? `<div><span>Tiket ${esc(choice.name)} (${choice.qty})</span><b>${rupiah(choice.total)}</b></div>
-         <small>${wisataPaymentAvailable?'Tiket masuk total pembayaran. Harga dan kuota akan divalidasi ulang.':'Wisata baru masuk rencana. Pembayaran mitra belum tersedia.'}</small>
+         <small>${wisataPaymentAvailable?'Biaya tiket masuk total pembayaran. Harga dan ketersediaan akan kami cek lagi.':'Sudah masuk rencana perjalananmu. Tiket belum dipesan atau dibayar.'}</small>
          <button type='button' class='btn btn-light btn-sm' id='addonRemove'>Hapus wisata</button>`
-      : `<small>Belum ada wisata ditambahkan ke rencana.</small>`;
+      : `<small>Belum ada destinasi yang dipilih.</small>`;
     const remove = addonSummary.querySelector('#addonRemove');
     if (remove) remove.onclick = () => {
       addonState.chosen = null;
       addonState.quote = null;
       addonApply.hidden = true;
       renderAddonSummary();
-      addonFeedback.textContent = 'Wisata dihapus dari rencana.';
+      addonFeedback.textContent = 'Wisata dihapus dari rencana perjalananmu.';
     };
   }
   function clearAddonQuote() {
@@ -852,7 +852,7 @@ function openBooking(r) {
     addonState.chosen = null;
     addonApply.hidden = true;
     addonCheck.disabled = addonState.destinations.length===0;
-    addonFeedback.textContent = 'Cek harga dan kuota sebelum menambahkan wisata.';
+    addonFeedback.textContent = 'Cek harga dan ketersediaan sebelum menambahkan wisata.';
     renderAddonSummary();
   }
   [addonSelect, addonDate, addonQty].forEach((el) => el.addEventListener('input', clearAddonQuote));
@@ -863,7 +863,7 @@ function openBooking(r) {
       if (!form.isConnected) return;
       addonState.destinations = (Array.isArray(info.destinations) ? info.destinations : [])
         .filter((d) => d && /^[1-9]\d{0,8}$/.test(String(d.wisataId)) && d.name);
-      addonSelect.innerHTML = '<option value="">Pilih tempat wisata</option>' +
+      addonSelect.innerHTML = '<option value="">Pilih destinasi wisata</option>' +
         addonState.destinations.map((d) => `<option value='${esc(d.wisataId)}'>${esc(d.name)}</option>`).join('');
       if (!addonState.destinations.length) {
         addonFeedback.textContent = 'Belum ada pilihan wisata di wilayah hotel ini. Pemesanan kamar tetap bisa dilanjutkan.';
@@ -871,7 +871,7 @@ function openBooking(r) {
       }
       addonSelect.disabled = false;
       addonCheck.disabled = false;
-      addonFeedback.textContent = 'Pilih destinasi lalu periksa harga dan kuota.';
+      addonFeedback.textContent = 'Pilih destinasi dan tanggal yang kamu inginkan, lalu cek harga tiket.';
     } catch {
       if (form.isConnected) addonFeedback.textContent = 'Layanan Wisata belum tersedia. Pemesanan kamar tetap bisa dilanjutkan.';
     }
@@ -891,7 +891,7 @@ function openBooking(r) {
       return;
     }
     addonCheck.disabled = true;
-    addonFeedback.textContent = 'Memeriksa harga dan kuota langsung dari Wisata…';
+    addonFeedback.textContent = 'Sedang mengecek harga dan ketersediaan tiket…';
     try {
       const params = new URLSearchParams({ date, qty: String(qty) });
       const quote = await api(`/wisata/destinations/${encodeURIComponent(dest.wisataId)}/availability?${params}`);
@@ -913,7 +913,7 @@ function openBooking(r) {
     if (!addonState.quote) return;
     addonState.chosen = { ...addonState.quote };
     addonApply.hidden = true;
-    addonFeedback.textContent = 'Wisata ditambahkan ke rencana, tetapi tiket belum dipesan atau dibayar.';
+    addonFeedback.textContent = wisataPaymentAvailable?'Wisata berhasil ditambahkan. Biaya tiket ikut masuk ke total pembayaranmu.':'Wisata berhasil ditambahkan ke perjalananmu. Tiket belum dipesan atau dibayar.';
     renderAddonSummary();
   });
 
@@ -1184,7 +1184,7 @@ async function openWisataCheckout(b,email,initial=null){
     body.innerHTML=`<form class="form" id="ticketDirectForm">
       ${saved?`<p>Destinasi #${esc(saved.destinationId)} · ${esc(saved.visitDate)} · ${esc(saved.qty)} tiket</p>`:`<label class="field"><span>Destinasi</span><select name="destination" required><option value="">Pilih wisata</option>${options}</select></label>
       <label class="field"><span>Tanggal kunjungan</span><input name="visit" type="date" required min="${esc(b.checkIn)}" max="${esc(addDays(b.checkOut,-1))}" value="${esc(initial?.visitDate||b.checkIn)}"></label>
-      <label class="field"><span>Jumlah tiket</span><input type="number" name="qty" min="1" max="20" required value="${esc(initial?.qty||1)}"></label><button class="btn btn-light" type="button" id="ticketDirectQuote">Cek harga &amp; kuota</button>`}
+      <label class="field"><span>Jumlah tiket</span><input type="number" name="qty" min="1" max="20" required value="${esc(initial?.qty||1)}"></label><button class="btn btn-light" type="button" id="ticketDirectQuote">Cek harga &amp; ketersediaan</button>`}
       <div id="ticketDirectAmount"></div>
       <label class="interest-check"><input type="checkbox" name="consent" required style="width:18px;height:18px;flex:none"><span>Saya setuju data kontak reservasi dikirim ke Wisata Jogja untuk reservasi tiket dan konfirmasi pembayaran simulasi.</span></label>
       <div class="form-error" role="alert" id="ticketDirectError"></div>

@@ -69,6 +69,11 @@ async function open(){
 }
 try{
  let p=await open();
+ await p.getByText('Lengkapi perjalananmu',{exact:false}).first().waitFor();
+ await p.getByText('Mau sekalian sewa kendaraan?',{exact:true}).waitFor();
+ await p.getByRole('heading',{name:'Mau tambah wisata?',exact:true}).waitFor();
+ await p.getByText('Kamu tetap bisa menambahkan rencana wisata. Untuk saat ini, tiket belum bisa dibayar di JogjaStay.',{exact:true}).waitFor();
+ assert.equal(await p.locator('#bookForm .checkout-optional').count(),0);
  await p.locator('#preBookingRental summary').click();
  await p.selectOption('#preBookingRental [data-rental-kind]','mobil');
  await p.selectOption('#preBookingRental [data-rental-model]','BRIO');
