@@ -47,6 +47,7 @@ async function offers(req,db,partner,key) {
     for(const r of rows.results){
       const room=toRoom(r),total=r.price_per_night*nights;
       result.push({provider:'hotel',entityType:'lodging',resourceId:r.id,regionId:room.regionId,name:r.hotel_name+' — '+r.room_type,
+        description:String(r.description||'').slice(0,500),imageUrl:httpsUrlOrNull(r.image_url),
         offerId:await signOffer(key,[partner,r.id,r.hotel_id,start,end,r.price_per_night,expiry]),
         startDate:start,endDate:end,period:{startDate:start,endDate:end},expiresAt:iso(expiry),
         price:r.price_per_night,priceUnit:'night',totalPrice:total,currency:'IDR',priceType:'SIMULATED',simulation:true,
@@ -59,6 +60,10 @@ async function offers(req,db,partner,key) {
 
 const snapshotQuery = `SELECT h.*,b.payment_status,b.status AS booking_status FROM lodging_holds h
  LEFT JOIN bookings b ON b.id=h.booking_id`;
+// Contract 0.2: imageUrl is an absolute https URL or null, never a relative path.
+function httpsUrlOrNull(v) {
+  try{const u=new URL(String(v||''));return u.protocol==='https:'&&!u.username&&!u.password?u.href:null;}catch{return null;}
+}
 function snapshot(h) {
   const reserved=h.state==='reserved';
   const state=h.booking_status==='cancelled'?'cancelled':h.state;

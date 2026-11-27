@@ -409,7 +409,10 @@ components:
       - provider
       - entityType
       - resourceId
+      - regionId
       - name
+      - description
+      - imageUrl
       - price
       - priceUnit
       - currency
@@ -418,6 +421,7 @@ components:
       - available
       - remaining
       - location
+      - attributes
       properties:
         offerId:
           type: string
@@ -448,10 +452,13 @@ components:
           type: string
         description:
           type: string
+          description: May be empty.
         imageUrl:
-          type:
-          - string
-          - 'null'
+          anyOf:
+          - type: string
+            pattern: ^https://[^\s]+$
+          - type: 'null'
+          description: 'Absolute https URL or null. Never a relative path: the consumer lives on another origin.'
         price:
           type: integer
           minimum: 0
@@ -518,6 +525,7 @@ components:
       type: object
       required:
       - provider
+      - generatedAt
       - offers
       properties:
         provider:

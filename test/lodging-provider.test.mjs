@@ -141,3 +141,12 @@ test('contract shape: offers carry available, voucher appears only once reserved
   const c=await f.call('/interop/holds/'+h.data.holdId+'/confirm',{method:'POST',idem:key()});
   assert.equal(c.status,200);assert.equal(typeof c.data.voucher.code,'string');
 });
+test('contract shape: offers carry description and an absolute https imageUrl or null',async t=>{
+  const f=fixture(t);
+  const {data}=await f.list();assert.ok(data.generatedAt);
+  for(const o of data.offers){
+    assert.equal(typeof o.description,'string');
+    assert.ok(o.imageUrl===null||/^https:\/\/\S+$/.test(o.imageUrl),String(o.imageUrl));
+    assert.ok(Object.hasOwn(o,'regionId')&&typeof o.attributes==='object');
+  }
+});
