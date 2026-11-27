@@ -709,6 +709,7 @@ function openBooking(r) {
           <section class="booking-addon-summary" id="rentalCheckoutSummary" aria-label="Pilihan rental" hidden>
             <div><span>Rental kendaraan (opsional)</span><b data-rental-summary-name></b></div>
             <small data-rental-summary-status></small>
+            <label class="interest-check" id="rentalPayNowWrap" hidden><input type="checkbox" name="rentalPayNow"><span>Bayar rental langsung (simulasi) saat reservasi. Tidak ada transfer uang.</span></label>
             <div class="booking-addon-actions">
               <button type="button" class="btn btn-light btn-sm" id="editCheckoutRental">Lengkapi rental</button>
               <button type="button" class="btn btn-light btn-sm" id="removeCheckoutRental">Hapus rental — pesan kamar saja</button>
@@ -722,13 +723,16 @@ function openBooking(r) {
 
   const form = $('#bookForm');
   const rentalRoot=form.querySelector('#preBookingRental'),consentWrap=rentalRoot.querySelector('[data-rental-consent-wrap]'),consent=form.elements.rentalConsent;
-  let interopMode=false;
+  let interopMode=false,rentalPaymentAvailable=false;
+  const payRental=form.elements.rentalPayNow,payRentalWrap=form.querySelector('#rentalPayNowWrap');
   const rentalSummary=form.querySelector('#rentalCheckoutSummary'),phone=form.elements.guestPhone;
   const validRentalPhone=()=>/^[-+ 0-9]{9,20}$/.test(phone.value.trim())&&phone.value.replace(/\D/g,'').length>=9;
   const rentalError=()=>form.querySelector('#bookErr');
   const clearRentalError=()=>{if(rentalError().dataset.rentalValidation==='true'){rentalError().textContent='';delete rentalError().dataset.rentalValidation;}};
   function syncRentalSummary(v){
     consentWrap.hidden=!(interopMode&&v);
+    payRentalWrap.hidden=!(interopMode&&v&&rentalPaymentAvailable);
+    if(payRentalWrap.hidden)payRental.checked=false;
     const hasKind=!!rentalRoot.querySelector('[data-rental-kind]').value;
     rentalSummary.hidden=!v&&!hasKind;
     if(!v){
@@ -737,7 +741,7 @@ function openBooking(r) {
       rentalSummary.querySelector('[data-rental-summary-status]').textContent='Pilih model kendaraan atau hapus rental untuk langsung memesan kamar.';
       return;
     }
-    rentalSummary.querySelector('[data-rental-summary-name]').textContent=v.name;
+    rentalSummary.querySelector('[data-rental-summary-name]').textContent=v.name+' · '+rupiah(v.totalPrice);
     rentalSummary.querySelector('[data-rental-summary-status]').textContent=interopMode
       ? (consent.checked&&validRentalPhone()?'Kontak dan persetujuan lengkap. Rental dipesan terpisah dari tagihan kamar.':'Rental dipilih. Lengkapi persetujuan dan nomor HP, atau hapus rental untuk memesan kamar saja.')
       : 'Rental hanya masuk rencana; pemesanan dilanjutkan di JogjaTrans.';
@@ -759,6 +763,8 @@ function openBooking(r) {
   api('/interop/rental/capabilities').then(cap=>{
     if(!form.isConnected)return;
     interopMode=cap.enabled===true&&cap.bookingAvailable===true;
+    rentalPaymentAvailable=interopMode&&cap.paymentAvailable===true;
+    syncRentalSummary(rentalPicker.get());
     if(cap.enabled===true&&!interopMode){
       const note=form.querySelector('#rentalCapabilityNote');note.hidden=false;note.textContent='Reservasi rental langsung belum tersedia. Anda tetap dapat memesan kamar.';
       return;
@@ -889,7 +895,7 @@ function openBooking(r) {
         (!consent.checked?consent:phone).focus();
         return;
       }
-      const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true}}:hotel);
+      const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true,...(rentalPaymentAvailable&&payRental.checked?{payNow:true}:{})}}:hotel);
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
       frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey};
     }
@@ -902,7 +908,7 @@ function openBooking(r) {
       showSuccess({...res,paymentMethod:res.paymentMethod||x.paymentMethod},r,x.name,x.selectedAddon,x.stay,x.direct?null:x.selectedVehicle,x.email);
       frozen=null;loadRooms();renderRecent();
     }catch(err){
-      const safeToChange=['ROOM_UNAVAILABLE','NOT_AVAILABLE','INVALID_OFFER','OFFER_CHANGED','HOLD_NOT_ACTIVE','HOLD_EXPIRED','HOLD_RELEASED','INTEROP_NOT_CONFIGURED','UNAUTHORIZED','INVALID_TOKEN','BAD_JSON','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','UNSUPPORTED_MEDIA_TYPE','INVALID_EXTERNAL_REF','INVALID_REQUEST','INVALID_CUSTOMER','VALIDATION_ERROR','CONSENT_REQUIRED','TRANSPORT_INTEROP_DISABLED','TRANSPORT_NOT_READY'].includes(err.code);
+      const safeToChange=['ROOM_UNAVAILABLE','NOT_AVAILABLE','INVALID_OFFER','OFFER_CHANGED','HOLD_NOT_ACTIVE','HOLD_EXPIRED','HOLD_RELEASED','INTEROP_NOT_CONFIGURED','UNAUTHORIZED','INVALID_TOKEN','BAD_JSON','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','UNSUPPORTED_MEDIA_TYPE','INVALID_EXTERNAL_REF','INVALID_REQUEST','INVALID_CUSTOMER','VALIDATION_ERROR','CONSENT_REQUIRED','TRANSPORT_INTEROP_DISABLED','TRANSPORT_NOT_READY','TRANSPORT_PAYMENT_NOT_READY','INVALID_PAYMENT'].includes(err.code);
       if(frozen?.direct&&!safeToChange){
         for(const input of form.querySelectorAll('input,select,textarea,button:not(#bookBtn)'))input.disabled=true;
         errBox.textContent=err.message+' Gunakan Coba lagi untuk memeriksa pesanan yang sama; jangan membuat pesanan baru.';
@@ -922,7 +928,7 @@ function rentalInteropMarkup(data){
   if(!data)return '';
   const labels={RESERVED:'Reservasi kendaraan tercatat',VEHICLE_CONFIRMATION_PENDING:'Kendaraan sedang diverifikasi',PARTIAL:'Kendaraan belum berhasil; kamar tetap tercatat'};
   const v=data.voucher;
-  return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Estimasi tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>Penugasan kendaraan dan pembayaran dikonfirmasi JogjaTrans.</small>':'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
+  return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Estimasi tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>'+esc(v.paymentState==='paid'?'Pembayaran simulasi tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.':'Pembayaran belum tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.')+'</small>':'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
 }
 function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='') {
   const payBtnHtml = `<button class="btn btn-primary" id="payRoomNow">Bayar kamar (simulasi)</button><button class="btn btn-light" id="goManage">Kelola reservasi</button>`;

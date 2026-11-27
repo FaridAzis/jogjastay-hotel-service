@@ -13,14 +13,14 @@ function fixture(host='hotel.example.test'){
  const hotel={hotelId:room.hotel_id,roomId:room.id,guestName:'Dummy QA',guestEmail:'guest@example.test',guestPhone:'0000000000',guests:1,checkIn:day(20),checkOut:day(22),paymentMethod:'tunai',lookupMode:'email'};
  const offer={provider:'transport',entityType:'vehicle_rental',resourceId:'BRIO',name:'Dummy vehicle',type:'mobil',offerId:'offer-fixture',startDate:hotel.checkIn,endDate:hotel.checkOut,withDriver:false,totalPrice:300000,unitsAvailable:1,seats:4,currency:'IDR',priceType:'SIMULATED',simulation:true,expiresAt:new Date(Date.now()+300000).toISOString()};
  const payload={hotel,rental:{offerId:offer.offerId,expectedTotalPrice:offer.totalPrice,consent:true}};
- const events=[],holds=new Map();let caps=true,failConfirm=false,loseHold=false,failGet=false,failRelease=false;
+ const events=[],holds=new Map();let caps=true,paymentCap=false,failConfirm=false,loseHold=false,failGet=false,failRelease=false;
  const token='local-mock-transport-partner-token';
  const json=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'Content-Type':'application/json'}});
  const env={DB:D1,TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_PARTNER_TOKEN:token,ASSETS:{fetch:async()=>new Response('asset')},TRANSPORT_SERVICE:{async fetch(req){
   assert.equal(req.headers.get('Authorization'),'Bearer '+token);
   const u=new URL(req.url),p=u.pathname.split('/api/v1/interop/')[1],key=req.headers.get('Idempotency-Key');
   events.push({path:p,method:req.method,key});
-  if(p==='capabilities')return json({contract:'0.2.0',provider:'transport',holds:caps,durableStorage:true,holdTtlMinutes:15,entityTypes:['vehicle_rental']});
+  if(p==='capabilities')return json({contract:'0.2.0',provider:'transport',holds:caps,durableStorage:true,holdTtlMinutes:15,entityTypes:['vehicle_rental'],...(paymentCap?{paymentSupported:true,paymentMode:'simulated'}:{})});
   if(p==='offers'){assert.equal(u.searchParams.get('startDate'),hotel.checkIn);assert.equal(u.searchParams.get('endDate'),hotel.checkOut);return json({provider:'transport',offers:[offer]});}
   if(p==='holds'){
    const b=await req.json();assert.equal(b.consent,true);assert.deepEqual(b.customer,{name:hotel.guestName,phone:hotel.guestPhone});assert.equal(b.customer.email,undefined);
@@ -31,6 +31,8 @@ function fixture(host='hotel.example.test'){
   }
   const [,id,action]=p.split('/');const hold=[...holds.values()].find(h=>h.holdId===id);if(!hold)return json({code:'NOT_FOUND'},404);
   if(action==='confirm'){
+   const raw=await req.text();
+   if(raw){const {payment}=JSON.parse(raw);assert.equal(payment.method,'simulated');assert.equal(payment.amount,hold.totalPrice);assert.match(payment.reference,/^PAY-/);hold.paymentState='paid';}
    hold.reservationState='reserved';hold.fulfillmentState='recorded';hold.voucher={bookingId:'RT-'+id.slice(3),vehicleId:hold.resourceId,totalPrice:hold.totalPrice,startDate:hold.startDate,endDate:hold.endDate,withDriver:false};
    if(failConfirm)throw Error('lost confirm');
   }
@@ -43,7 +45,7 @@ function fixture(host='hotel.example.test'){
   const res=await worker.fetch(request,env,{waitUntil:p=>p.catch(()=>{})});return {status:res.status,data:await res.json()};
  };
  const submit=(key,body=payload)=>call('/interop/rental/checkout',{method:'POST',body,key});
- return {db,env,hotel,offer,payload,events,holds,call,submit,off:()=>{caps=false;},lose:()=>{loseHold=true;},loseConfirm:()=>{failConfirm=true;failGet=true;},restore:()=>{failGet=false;failConfirm=false;failRelease=false;},loseRelease:()=>{failRelease=true;}};
+ return {db,env,hotel,offer,payload,events,holds,call,submit,off:()=>{caps=false;},payReady:()=>{paymentCap=true;env.TRANSPORT_SIMULATED_PAYMENT_ENABLED='true';},lose:()=>{loseHold=true;},loseConfirm:()=>{failConfirm=true;failGet=true;},restore:()=>{failGet=false;failConfirm=false;failRelease=false;},loseRelease:()=>{failRelease=true;}};
 }
 const count=(f,table)=>f.db.prepare('SELECT COUNT(*) n FROM '+table).get().n;
 const key=()=>crypto.randomUUID();
@@ -175,4 +177,16 @@ test('definite expiry or release at confirm keeps the room and its known partial
     assert.equal(retry.data.bookingId,res.data.bookingId);assert.equal(count(f,'bookings'),1);
     assert.equal(f.holds.size,1);f.db.close();
   }
+});
+
+test('optional direct rental simulation requires capability and records provider payment, not a client claim',async()=>{
+ const f=fixture(),body={...f.payload,rental:{...f.payload.rental,payNow:true}};
+ const blocked=await f.submit(key(),body);assert.equal(blocked.data.code,'TRANSPORT_PAYMENT_NOT_READY');assert.equal(f.events.filter(e=>e.method==='POST').length,0);
+ f.payReady();
+ assert.equal((await f.call('/interop/rental/capabilities')).data.paymentAvailable,true);
+ const k=key(),r=await f.submit(k,body);
+ assert.equal(r.status,201,JSON.stringify(r.data));assert.equal(r.data.rentalInterop.voucher.paymentState,'paid');
+ const replay=await f.submit(k,body);assert.equal(replay.data.bookingId,r.data.bookingId);assert.equal(replay.data.rentalInterop.voucher.paymentState,'paid');
+ assert.equal(f.holds.size,1);
+ assert.equal(count(f,'bookings'),1);f.db.close();
 });

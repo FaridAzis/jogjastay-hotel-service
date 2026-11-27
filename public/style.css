@@ -480,3 +480,5 @@ input, select { min-width: 0; max-width: 100%; }
 #rentalCheckoutSummary{margin-top:0}
 #rentalCheckoutSummary .booking-addon-actions{margin:0}
 #rentalCheckoutSummary button{white-space:normal;text-align:center}
+
+#rentalPayNowWrap input{width:18px;height:18px;flex:none}
