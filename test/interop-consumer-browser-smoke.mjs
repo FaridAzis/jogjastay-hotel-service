@@ -33,6 +33,10 @@ const server=createServer(async(req,res)=>{
    if(losePay){losePay=false;return json({code:'UNKNOWN',message:'Respons hilang'},503);}
    return json({bookingId:'HB-TEST',payment:{status:'paid',method:'transfer',paidAmount:550000}});
   }
+  if(p==='/api/v1/hotel-bookings/HB-TEST/rental-pay'){
+   const input=JSON.parse(raw);assert.deepEqual(input,{method:'simulated',consent:true,expectedTotalPrice:750000});
+   return json({state:'RESERVED',voucher:{bookingId:'RT-TEST',totalPrice:750000,paymentState:'paid',paymentChannel:'partner_simulated'}});
+  }
   if(p==='/api/v1/hotel-bookings/HB-TEST/wisata-checkout'){
    const input=JSON.parse(raw);assert.equal(input.consent,true);assert.equal(input.destinationId,'1');assert.equal(input.expectedTotalPrice,40000);
    ticketCheckout={state:'PAID',selection:input,voucher:{code:'WT-TEST',destinationName:'Taman Sari',visitDate:input.visitDate,quantity:input.qty,totalPrice:40000}};
@@ -40,7 +44,7 @@ const server=createServer(async(req,res)=>{
   }
   if(p==='/api/v1/interop/rental/checkout'){
    if(lose){lose=false;return json({code:'HOLD_PENDING',message:'Status belum pasti'},503);}
-   return json({bookingId:'HB-TEST',status:'confirmed',paymentMethod:'transfer',totalPrice:550000,rentalInterop:{provider:'transport',state:'RESERVED',voucher:{bookingId:'RT-TEST',vehicleId:'BRIO',totalPrice:750000,...(JSON.parse(raw).rental.payNow===true?{paymentState:'paid'}:{})}}},201);
+   return json({bookingId:'HB-TEST',status:'confirmed',paymentMethod:'transfer',totalPrice:550000,rentalInterop:{provider:'transport',state:'RESERVED',voucher:{bookingId:'RT-TEST',vehicleId:'BRIO',totalPrice:750000,...(JSON.parse(raw).rental.payNow===true?{paymentState:'paid',paymentChannel:'partner_simulated'}:{})}}},201);
   }
   if(p==='/api/v1/hotel-bookings')return json({bookingId:'HB-TEST',status:'confirmed',totalPrice:550000,paymentMethod:'transfer'},201);
  }
@@ -131,6 +135,19 @@ try{
  assert.equal(writes.length,beforeInvalidAddon+1);
  assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
  await p.close();
+ // Pay an already reserved unpaid vehicle without creating another reservation.
+ p=await open();
+ await p.locator('#preBookingRental summary').click();
+ await p.selectOption('#preBookingRental [data-rental-kind]','mobil');
+ await p.selectOption('#preBookingRental [data-rental-model]','BRIO');
+ await p.locator('[name=rentalConsent]').check();
+ await p.click('#bookBtn');
+ await p.locator('[data-pay-existing-rental]').click();
+ await p.locator('#rentalPaymentForm [name=consent]').check();
+ await p.click('#rentalPaymentSubmit');
+ await p.getByRole('heading',{name:'Pembayaran rental tercatat'}).waitFor();
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings/HB-TEST/rental-pay');
+ assert.equal(new URL(p.url()).origin,base);await p.close();
  // Direct rental payment is explicit and remains inside the Hotel website.
  rentalPayReady=true;p=await open();
  await p.locator('#preBookingRental summary').click();

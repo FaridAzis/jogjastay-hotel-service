@@ -965,11 +965,11 @@ function openBooking(r) {
   });
 }
 
-function rentalInteropMarkup(data){
+function rentalInteropMarkup(data,allowPay=true){
   if(!data)return '';
   const labels={RESERVED:'Reservasi kendaraan tercatat',VEHICLE_CONFIRMATION_PENDING:'Kendaraan sedang diverifikasi',PARTIAL:'Kendaraan belum berhasil; kamar tetap tercatat'};
   const v=data.voucher;
-  return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>'+esc(v.paymentState==='paid'?'Pembayaran simulasi tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.':'Pembayaran belum tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.')+'</small>':'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
+  return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>'+esc(v.paymentState==='paid'?(v.paymentChannel==='partner_simulated'?'Pembayaran simulasi tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.':'Pembayaran tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.'):'Pembayaran belum tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.')+'</small>'+(allowPay&&data.state==='RESERVED'&&v.paymentState!=='paid'?'<button type="button" class="btn btn-primary btn-block" data-pay-existing-rental>Bayar rental · '+rupiah(v.totalPrice)+'</button>':''):'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
 }
 function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='') {
   const payBtnHtml = `<button class="btn btn-primary btn-block" id="payRoomNow">Bayar kamar · ${rupiah(res.totalPrice)}</button><button class="btn btn-light btn-block" id="goManage">Kelola reservasi</button>`;
@@ -1006,6 +1006,7 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, email, true); };
   $('#payRoomNow').onclick = () => openRoomPayment({bookingId:res.bookingId,totalPrice:res.totalPrice,payment:{method:res.paymentMethod}},email);
+  bindRentalPay(panel,res,email);
   const ticket=$('#paySelectedWisata');if(ticket)ticket.onclick=()=>openWisataCheckout({bookingId:res.bookingId,hotelId:r.hotelId,checkIn:stay.checkIn,checkOut:stay.checkOut},email,selectedAddon);
   mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]},!!res.rentalInterop);
 }
@@ -1090,18 +1091,44 @@ function bookingCard(b) {
       </div>
       <div class="bk-pay">${payLine}<div class="bk-actions">${actions}</div></div>
       ${notice}
-      ${rentalInteropMarkup(b.rentalInterop)}
+      ${rentalInteropMarkup(b.rentalInterop,b.status==='confirmed')}
       ${b.status==='confirmed'&&b.checkIn>=isoOffset(0)?partnerPanelMarkup(!!b.rentalInterop):''}
     </div>`;
 }
 
 function bindBookingActions(b,email) {
   const pay=$('#actPayRoom');if(pay)pay.onclick=()=>openRoomPayment(b,email);
+  bindRentalPay($('#lookupResult'),b,email);
   const ticket=$('#actPayWisata');if(ticket)ticket.onclick=()=>openWisataCheckout(b,email);
   const cancel = $('#actCancel');
   if (cancel) cancel.onclick = () => openCancel(b,email);
   const root=$('#lookupResult .partner-interests');
   if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,email,null,!!b.rentalInterop);
+}
+
+function bindRentalPay(root,b,email){
+  const button=root?.querySelector('[data-pay-existing-rental]');
+  if(!button)return;
+  button.onclick=()=>openRentalPayment(b,email);
+}
+function openRentalPayment(b,email){
+  const v=b.rentalInterop?.voucher;if(!v)return;
+  const path='/hotel-bookings/'+encodeURIComponent(b.bookingId)+'/rental-pay';
+  openModal(`<div class="dialog checkout-payment"><h2>Bayar rental</h2><p>Kode rental: <b>${esc(v.bookingId)}</b></p><div class="refund-box"><small>Tagihan rental · IDR</small><div class="big">${rupiah(v.totalPrice)}</div></div><p>Pembayaran simulasi akan dicatat langsung di JogjaTrans. Tidak ada transfer uang. Tidak membuat reservasi rental baru.</p><form class="form" id="rentalPaymentForm"><label class="interest-check"><input name="consent" type="checkbox" required style="width:18px;height:18px;flex:none"><span>Saya mengonfirmasi pembayaran simulasi rental ini.</span></label><p class="form-error" role="alert" id="rentalPaymentError"></p><button class="btn btn-primary btn-block" type="submit" id="rentalPaymentSubmit">Konfirmasi pembayaran rental</button><button type="button" class="btn btn-light btn-block" id="rentalPaymentBack">Kembali ke reservasi</button></form></div>`,true);
+  const form=$('#rentalPaymentForm'),btn=$('#rentalPaymentSubmit'),err=$('#rentalPaymentError');
+  const back=()=>{closeModal();lookup(b.bookingId,email,true);};
+  $('#rentalPaymentBack').onclick=back;
+  form.onsubmit=async e=>{
+    e.preventDefault();if(btn.disabled||!form.elements.consent.checked)return;
+    btn.disabled=true;err.textContent='';
+    try{
+      const result=await api(path,{method:'POST',headers:{'Content-Type':'application/json',...bookingHeaders(email)},body:JSON.stringify({method:'simulated',consent:true,expectedTotalPrice:v.totalPrice})});
+      if(!form.isConnected)return;
+      if(result.state!=='RESERVED'||result.voucher?.paymentState!=='paid'||result.voucher.bookingId!==v.bookingId)throw Error('Status pembayaran belum dapat dipastikan.');
+      openModal(`<div class="dialog checkout-payment"><h2>Pembayaran rental tercatat</h2><p>Kode rental: ${esc(v.bookingId)}</p><div class="refund-box"><small>Total rental</small><div class="big">${rupiah(result.voucher.totalPrice)}</div></div><p>Status terverifikasi dari JogjaTrans. Tidak ada transfer uang melalui JogjaStay.</p><button class="btn btn-primary btn-block" id="rentalReceiptBack">Kembali ke reservasi</button></div>`,true);
+      $('#rentalReceiptBack').onclick=back;
+    }catch(e){if(form.isConnected){err.textContent=e.message;btn.disabled=false;btn.textContent='Periksa dan coba lagi';}}
+  };
 }
 
 async function openWisataCheckout(b,email,initial=null){

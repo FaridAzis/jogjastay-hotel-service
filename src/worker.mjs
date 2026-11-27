@@ -4,7 +4,7 @@ import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
-import {transportOrigin,rentalCapability,rentalOffers,bookWithRental,rentalForHotel} from './interop.mjs';
+import {transportOrigin,rentalCapability,rentalOffers,bookWithRental,rentalForHotel,payExistingRental} from './interop.mjs';
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
  * Database: Cloudflare D1, UI: frontend asli Ai, public/.
@@ -341,8 +341,12 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
-  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|wisata-checkout))?$/);
+  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
+    if(m[2]==='rental-pay'){
+      if(partner)fail(403,'BOOKING_ACCESS_DENIED','Pembayaran rental hanya untuk pemesan website.');
+      if(method==='POST')return json(await payExistingRental(env,b,await requireBody(req)));
+    }
     if(m[2]==='wisata-checkout'){
       if(partner)fail(403,'BOOKING_ACCESS_DENIED','Checkout wisata hanya untuk pemesan website.');
       if(method==='GET')return json(await wisataCheckoutStatus(env,id));

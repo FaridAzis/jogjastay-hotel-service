@@ -39,7 +39,7 @@ const codeSafe=s=>typeof s==='string'&&/^[A-Z0-9_]{1,60}$/.test(s)?s:'TRANSPORT_
 const providerRejections = new Map([
   [400,new Set(['CONSENT_REQUIRED','BAD_JSON','INVALID_CUSTOMER','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','INVALID_EXTERNAL_REF','INVALID_REQUEST','VALIDATION_ERROR','INVALID_PAYMENT'])],
   [401,new Set(['UNAUTHORIZED','INVALID_TOKEN'])],
-  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE'])],
+  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE','IDEMPOTENCY_CONFLICT','ALREADY_CONFIRMED'])],
   [415,new Set(['UNSUPPORTED_MEDIA_TYPE'])], [422,new Set(['INVALID_OFFER'])],
   [503,new Set(['INTEROP_NOT_CONFIGURED'])]
 ]);
@@ -95,7 +95,7 @@ const load=(db,id)=>one(db,'SELECT * FROM booking_interop_groups WHERE id=?',id)
 function voucher(d){
   if(!d?.voucher)return null;
   const v=d.voucher;
-  return {bookingId:v.bookingId,vehicleId:v.vehicleId,startDate:v.startDate,endDate:v.endDate,withDriver:v.withDriver,totalPrice:v.totalPrice,currency:'IDR',priceType:'SIMULATED',simulation:true,paymentState:d.paymentState==='paid'?'paid':'unpaid',paymentInstruction:d.paymentState==='paid'?'Pembayaran simulasi tercatat pada JogjaTrans. Penugasan kendaraan dikonfirmasi staf.':'Pembayaran di penyedia rental saat pengambilan. Penugasan kendaraan dikonfirmasi staf.'};
+  return {bookingId:v.bookingId,vehicleId:v.vehicleId,startDate:v.startDate,endDate:v.endDate,withDriver:v.withDriver,totalPrice:v.totalPrice,currency:'IDR',priceType:'SIMULATED',simulation:true,paymentState:d.paymentState==='paid'?'paid':'unpaid',paymentChannel:v.paymentChannel==='partner_simulated'?'partner_simulated':'pickup',paymentInstruction:d.paymentState==='paid'?'Pembayaran tercatat pada JogjaTrans. Penugasan kendaraan dikonfirmasi staf.':'Pembayaran rental belum tercatat.'};
 }
 function result(row){
   return {provider:'transport',state:row.state,reservationState:row.provider_state||null,voucher:row.voucher_json?JSON.parse(row.voucher_json):null};
@@ -116,6 +116,27 @@ export async function rentalForHotel(env,bookingId,{reconcile=true}={}){
     try{row=await persistStatus(env.DB,row,await transportInterop(env).getHold(row.hold_id));}catch{/* Keep durable last known state. */}
   }
   return result(row);
+}
+// Pay the existing rental, never create a new reservation. Amount and hold identity come from the provider.
+export async function payExistingRental(env,b,input){
+  if(b.status!=='confirmed')fail(409,'BOOKING_NOT_ACTIVE','Reservasi kamar tidak aktif.');
+  if(input?.consent!==true||input?.method!=='simulated')fail(400,'CONSENT_REQUIRED','Konfirmasikan pembayaran simulasi rental.');
+  if(env.TRANSPORT_SIMULATED_PAYMENT_ENABLED!=='true')fail(503,'TRANSPORT_PAYMENT_NOT_READY','Pembayaran rental belum tersedia.');
+  const client=transportInterop(env),cap=await client.getCapabilities();
+  if(cap.paymentSupported!==true||cap.paymentMode!=='simulated')fail(503,'TRANSPORT_PAYMENT_NOT_READY','Pembayaran rental belum tersedia.');
+  const db=env.DB,row=await one(db,'SELECT * FROM booking_interop_groups WHERE hotel_booking_id=?',b.id);
+  if(!row?.hold_id)fail(404,'NOT_FOUND','Reservasi rental tidak ditemukan.');
+  const current=await client.getHold(row.hold_id);
+  if(!matches(current,row)||current.reservationState!=='reserved')fail(409,'HOLD_NOT_ACTIVE','Reservasi rental belum aktif.');
+  if(!Number.isSafeInteger(input.expectedTotalPrice)||input.expectedTotalPrice!==current.totalPrice)fail(409,'OFFER_CHANGED','Periksa kembali tarif rental.');
+  if(current.paymentState==='paid')return result(await persistStatus(db,row,current));
+  if(current.paymentState!=='unpaid')fail(409,'INVALID_PAYMENT','Status pembayaran rental tidak dapat diproses.');
+  const key='pay-'+row.id,reference='PAY-'+row.id;
+  let paid;
+  try{paid=await client.confirmHold(row.hold_id,key,{method:'simulated',reference,amount:current.totalPrice});}
+  catch(e){try{paid=await client.getHold(row.hold_id);}catch{throw e;}}
+  if(!matches(paid,row)||paid.reservationState!=='reserved'||paid.totalPrice!==current.totalPrice||paid.paymentState!=='paid')fail(503,'TRANSPORT_UNKNOWN','Pembayaran belum dapat dipastikan. Periksa kembali reservasi yang sama.');
+  return result(await persistStatus(db,row,paid));
 }
 // A single durable journal, stable operation keys and a short lease protect replays.
 // On an ambiguous result no new hold/key or compensating cancellation is created.

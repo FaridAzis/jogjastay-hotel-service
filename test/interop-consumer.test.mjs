@@ -190,3 +190,19 @@ test('optional direct rental simulation requires capability and records provider
  assert.equal(f.holds.size,1);
  assert.equal(count(f,'bookings'),1);f.db.close();
 });
+
+test('pay an existing rental from the authorized hotel booking, without another hold or room',async()=>{
+ const f=fixture(),k=key(),a=await f.submit(k);
+ assert.equal(a.status,201);
+ const path='/hotel-bookings/'+a.data.bookingId+'/rental-pay';
+ const body={method:'simulated',consent:true,expectedTotalPrice:f.offer.totalPrice},headers={'X-Booking-Email':encodeURIComponent(f.hotel.guestEmail)};
+ f.payReady();
+ assert.equal((await f.call(path,{method:'POST',body})).status,403);
+ assert.equal((await f.call(path,{method:'POST',body:{...body,expectedTotalPrice:1},headers})).status,409);
+ const p=await f.call(path,{method:'POST',body,headers});
+ assert.equal(p.status,200,JSON.stringify(p.data));assert.equal(p.data.voucher.paymentState,'paid');assert.equal(p.data.voucher.bookingId,a.data.rentalInterop.voucher.bookingId);
+ const replay=await f.call(path,{method:'POST',body,headers});assert.equal(replay.data.voucher.paymentState,'paid');
+ assert.equal(f.holds.size,1);assert.equal(count(f,'bookings'),1);
+ assert.equal(f.events.filter(e=>e.method==='POST'&&e.path.endsWith('/confirm')).length,2);
+ f.db.close();
+});
