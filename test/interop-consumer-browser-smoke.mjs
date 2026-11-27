@@ -7,7 +7,7 @@ const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,re
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),d1=day(10),d2=day(12);
 const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
 const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
-let writes=[],ready=true,lose=true;
+let writes=[],ready=true,lose=true,roomPaid=false,losePay=true;
 const server=createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost'),p=u.pathname;
  const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
@@ -20,9 +20,18 @@ const server=createServer(async(req,res)=>{
  if(p==='/api/v1/hotels/H-TEST/recommendations')return json({destinations:[{wisataId:1,name:'Taman Sari (Istana Air)',city:'Yogyakarta'}]});
  if(p==='/api/v1/wisata/destinations/1/availability')return json({available:true,total:40000});
  if(p==='/api/v1/hotel-bookings/HB-TEST/interests')return json({vehicle:null,wisata:[]});
+ if(p==='/api/v1/hotel-bookings/HB-TEST'&&req.method==='GET')return json({bookingId:'HB-TEST',payment:{status:roomPaid?'paid':'unpaid',method:'transfer',paidAmount:roomPaid?550000:0}});
  if(req.method==='POST'){
   let raw='';for await(const chunk of req)raw+=chunk;
   writes.push({p,body:JSON.parse(raw),key:req.headers['idempotency-key']});
+  if(p==='/api/v1/hotel-bookings/HB-TEST/pay'){
+   assert.equal(decodeURIComponent(req.headers['x-booking-email']),'guest@example.test');
+   assert.equal(JSON.parse(raw).method,'transfer');
+   if(roomPaid)return json({code:'ALREADY_PAID',message:'Sudah dibayar'},409);
+   roomPaid=true;
+   if(losePay){losePay=false;return json({code:'UNKNOWN',message:'Respons hilang'},503);}
+   return json({bookingId:'HB-TEST',payment:{status:'paid',method:'transfer',paidAmount:550000}});
+  }
   if(p==='/api/v1/interop/rental/checkout'){
    if(lose){lose=false;return json({code:'HOLD_PENDING',message:'Status belum pasti'},503);}
    return json({bookingId:'HB-TEST',status:'confirmed',paymentMethod:'transfer',totalPrice:550000,rentalInterop:{provider:'transport',state:'RESERVED',voucher:{bookingId:'RT-TEST',vehicleId:'BRIO',totalPrice:750000}}},201);
@@ -114,6 +123,16 @@ try{
  assert.equal(await p.locator('#preBookingRental').isHidden(),true);
  await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
  assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
+ await p.click('#payRoomNow');
+ await p.getByRole('heading',{name:'Bayar kamar',exact:true}).waitFor();
+ const beforePay=writes.length;
+ await p.click('#roomPaymentSubmit');
+ await p.getByRole('heading',{name:'Pembayaran kamar tercatat'}).waitFor();
+ assert.equal(writes.length,beforePay+1);
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings/HB-TEST/pay');
+ assert.equal(roomPaid,true);
+ assert.equal(new URL(p.url()).origin,base);
  await p.close();
+ console.log('PASS in-app room payment including lost-response reconciliation; no external navigation.');
  console.log('PASS consent, provider-offer checkout, same-key UI retry, no duplicate deep link, capability unavailable room-only fallback.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

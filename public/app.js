@@ -925,7 +925,7 @@ function rentalInteropMarkup(data){
   return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Estimasi tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>Penugasan kendaraan dan pembayaran dikonfirmasi JogjaTrans.</small>':'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
 }
 function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='') {
-  const payBtnHtml = `<button class="btn btn-primary" id="goManage">Kelola reservasi</button>`;
+  const payBtnHtml = `<button class="btn btn-primary" id="payRoomNow">Bayar kamar (simulasi)</button><button class="btn btn-light" id="goManage">Kelola reservasi</button>`;
   openModal(`
     <div class="success">
       <div class="check">${ICON.check}</div>
@@ -958,6 +958,7 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
     </div>`, true);
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, email, true); };
+  $('#payRoomNow').onclick = () => openRoomPayment({bookingId:res.bookingId,totalPrice:res.totalPrice,payment:{method:res.paymentMethod}},email);
   mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]},!!res.rentalInterop);
 }
 
@@ -1020,7 +1021,7 @@ function bookingCard(b) {
       ? `<div><small>Catatan pembayaran (bukan transaksi)</small><div class="amount">${rupiah(b.payment.paidAmount)}</div></div>`
       : `<div><small>Perkiraan biaya</small><div class="amount">${rupiah(b.totalPrice)}</div><small>${esc(PAYMENT_METHOD_LABEL[b.payment.method] || "Metode belum dipilih")} · Belum dibayar</small></div>`;
   const actions = b.status === 'confirmed' ? `
-      
+      ${b.payment.status==='unpaid'?'<button class="btn btn-primary" id="actPayRoom">Bayar kamar (simulasi)</button>':''}
       ${c.allowed ? '<button class="btn btn-ghost" id="actCancel" style="color:var(--bad);border-color:var(--bad)">Batalkan booking</button>' : ''}` : '';
   return `
     <div class="bk">
@@ -1046,10 +1047,51 @@ function bookingCard(b) {
 }
 
 function bindBookingActions(b,email) {
+  const pay=$('#actPayRoom');if(pay)pay.onclick=()=>openRoomPayment(b,email);
   const cancel = $('#actCancel');
   if (cancel) cancel.onclick = () => openCancel(b,email);
   const root=$('#lookupResult .partner-interests');
   if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,email,null,!!b.rentalInterop);
+}
+
+function openRoomPayment(b,email) {
+  const methods=Object.entries(PAYMENT_METHOD_LABEL).map(([key,label])=>'<option value="'+esc(key)+'" '+(key===b.payment?.method?'selected':'')+'>'+esc(label)+'</option>').join('');
+  openModal(`<div class="dialog"><h2>Bayar kamar</h2>
+    <p>Kode reservasi: <b>${esc(b.bookingId)}</b></p>
+    <div class="refund-box"><small>Tagihan kamar (IDR)</small><div class="big">${rupiah(b.totalPrice)}</div></div>
+    <p>Ini pembayaran simulasi akademik. Tidak ada transfer uang, QR pembayaran nyata, atau data kartu. Rental dan tiket wisata memiliki status pembayaran masing-masing.</p>
+    <form class="form" id="roomPaymentForm">
+      <label class="field"><span>Metode pembayaran simulasi</span><select name="method" required>${methods}</select></label>
+      <div class="form-error" id="roomPaymentError" role="alert"></div>
+      <div class="btns"><button type="button" class="btn btn-light" id="paymentBack">Kembali ke reservasi</button><button type="submit" class="btn btn-primary" id="roomPaymentSubmit">Konfirmasi pembayaran simulasi</button></div>
+    </form></div>`,true);
+  const goBack=()=>{closeModal();lookup(b.bookingId,email,true);};
+  $('#paymentBack').onclick=goBack;
+  const form=$('#roomPaymentForm');
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const btn=$('#roomPaymentSubmit'),err=$('#roomPaymentError'),back=$('#paymentBack');
+    if(btn.disabled)return;
+    btn.disabled=true;back.disabled=true;form.elements.method.disabled=true;err.textContent='';btn.textContent='Memproses…';
+    const path='/hotel-bookings/'+encodeURIComponent(b.bookingId);
+    try{
+      let paid;
+      try{paid=await api(path+'/pay',{method:'POST',headers:{'Content-Type':'application/json',...bookingHeaders(email)},body:JSON.stringify({method:form.elements.method.value})});}
+      catch(error){
+        // A lost response must not trigger another payment before checking the persisted state.
+        try{paid=await api(path,{headers:bookingHeaders(email)});}catch{throw error;}
+        if(paid?.payment?.status!=='paid')throw error;
+      }
+      if(paid?.bookingId!==b.bookingId||paid?.payment?.status!=='paid')throw Error('Pembayaran belum dapat dipastikan. Periksa kembali reservasi.');
+      if(!form.isConnected)return;
+      openModal(`<div class="dialog"><div class="check">${ICON.check}</div><h2>Pembayaran kamar tercatat</h2>
+        <p>Kode reservasi: <b>${esc(paid.bookingId)}</b></p>
+        <div class="refund-box"><small>Jumlah pembayaran simulasi</small><div class="big">${rupiah(paid.payment.paidAmount)}</div></div>
+        <p>Metode: ${esc(PAYMENT_METHOD_LABEL[paid.payment.method]||paid.payment.method)}. Tidak ada uang yang berpindah.</p>
+        <button class="btn btn-primary btn-block" id="paymentReceiptBack">Kelola reservasi</button></div>`,true);
+      $('#paymentReceiptBack').onclick=goBack;
+    }catch(error){if(form.isConnected){err.textContent=error.message;btn.disabled=false;back.disabled=false;form.elements.method.disabled=false;btn.textContent='Periksa dan coba lagi';}}
+  };
 }
 
 function openCancel(b,email) {

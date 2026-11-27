@@ -482,3 +482,17 @@ test('email lookup mode: no private token, protected detail and interests, norma
  assert.equal(legacy.status,201);assert.ok(legacy.data.accessToken);
  assert.equal((await call('/api/v1/hotel-bookings/'+legacy.data.bookingId,'GET',undefined,h)).status,200);
 });
+
+test('website email-authorized simulation payment records exact room amount only once',async()=>{
+ const room=(await call('/api/v1/hotels/H01')).data.rooms[0];
+ const email='payment-direct@example.test';
+ const booking=await call('/api/v1/hotel-bookings','POST',{hotelId:'H01',roomId:room.roomId,guestName:'Payment Demo',guestEmail:email,guests:1,checkIn:addDays(132),checkOut:addDays(133),paymentMethod:'qris',lookupMode:'email'});
+ assert.equal(booking.status,201);
+ const path='/api/v1/hotel-bookings/'+booking.data.bookingId+'/pay';
+ assert.equal((await call(path,'POST',{method:'qris'})).status,403);
+ const headers={'X-Booking-Email':encodeURIComponent(email)};
+ const paid=await call(path,'POST',{method:'qris',amount:1},headers);
+ assert.equal(paid.status,200);
+ assert.equal(paid.data.payment.paidAmount,booking.data.totalPrice);
+ assert.equal((await call(path,'POST',{method:'qris'},headers)).data.code,'ALREADY_PAID');
+});
