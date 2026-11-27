@@ -94,11 +94,21 @@ try{
  await p.fill('#bookForm [name=guestPhone]','');
  await p.selectOption('#addonDestination','1');
  await p.click('#addonCheck');await p.click('#addonApply');
+ assert.equal(await p.locator('#addonApply').isHidden(),true);
  assert.equal(await p.locator('#rentalCheckoutSummary').isHidden(),true);
  const beforeWisata=writes.length;
  await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
  assert.equal(writes.length,beforeWisata+1);assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
  await p.getByText('Rencana wisata (belum dipesan)',{exact:true}).waitFor();
+ await p.close();
+ // An unfinished optional wisata input must not prevent a room-only booking.
+ p=await open();
+ await p.fill('#bookForm [name=guestPhone]','');
+ await p.fill('#addonQty','99');
+ const beforeInvalidAddon=writes.length;
+ await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
+ assert.equal(writes.length,beforeInvalidAddon+1);
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
  await p.close();
  ready=false;p=await open();await p.getByText('Reservasi rental langsung belum tersedia.',{exact:false}).waitFor();
  assert.equal(await p.locator('#preBookingRental').isHidden(),true);

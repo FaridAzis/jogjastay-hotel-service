@@ -475,7 +475,7 @@ input, select { min-width: 0; max-width: 100%; }
 @media(max-width:700px){.manage-form{grid-template-columns:1fr}}
 
 /* Keep optional rental controls truly hidden and the chosen rental visible at checkout. */
-#preBookingRental [data-rental-consent-wrap][hidden],#rentalCheckoutSummary[hidden]{display:none!important}
+#bookForm [hidden]{display:none!important}
 #preBookingRental input[name="rentalConsent"]{width:18px;height:18px;flex:none}
 #rentalCheckoutSummary{margin-top:0}
 #rentalCheckoutSummary .booking-addon-actions{margin:0}
