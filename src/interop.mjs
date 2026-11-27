@@ -37,9 +37,9 @@ const stateSet=new Set(['awaiting_payment','reserved','cancelled','expired']);
 const idValid=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(s);
 const codeSafe=s=>typeof s==='string'&&/^[A-Z0-9_]{1,60}$/.test(s)?s:'TRANSPORT_ERROR';
 const providerRejections = new Map([
-  [400,new Set(['CONSENT_REQUIRED','BAD_JSON','INVALID_CUSTOMER','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','INVALID_EXTERNAL_REF','INVALID_REQUEST','VALIDATION_ERROR'])],
+  [400,new Set(['CONSENT_REQUIRED','BAD_JSON','INVALID_CUSTOMER','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','INVALID_EXTERNAL_REF','INVALID_REQUEST','VALIDATION_ERROR','INVALID_PAYMENT'])],
   [401,new Set(['UNAUTHORIZED','INVALID_TOKEN'])],
-  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE'])],
+  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE','IDEMPOTENCY_CONFLICT','ALREADY_CONFIRMED'])],
   [415,new Set(['UNSUPPORTED_MEDIA_TYPE'])], [422,new Set(['INVALID_OFFER'])],
   [503,new Set(['INTEROP_NOT_CONFIGURED'])]
 ]);
@@ -77,14 +77,14 @@ export function transportInterop(env){
     async getCapabilities(){const d=await request('capabilities');if(d.contract!=='0.2.0'||d.provider!=='transport'||d.holds!==true||d.durableStorage!==true||d.holdTtlMinutes!==15||!d.entityTypes?.includes('vehicle_rental'))fail(503,'TRANSPORT_NOT_READY','Kontrak rental belum siap.');return d;},
     async getOffers(query){const d=await request('offers',{query});if(d.provider!=='transport'||!Array.isArray(d.offers))fail(502,'TRANSPORT_BAD_RESPONSE','Penawaran kendaraan tidak valid.');return d.offers.filter(v=>idValid(v.resourceId)&&typeof v.offerId==='string'&&v.offerId.length<=400&&typeof v.name==='string'&&v.provider==='transport'&&v.entityType==='vehicle_rental'&&v.startDate===query.startDate&&v.endDate===query.endDate&&v.type===query.type&&String(v.withDriver)===query.withDriver&&v.currency==='IDR'&&v.priceType==='SIMULATED'&&v.simulation===true&&Number.isSafeInteger(v.totalPrice)&&v.totalPrice>=0&&Number.isSafeInteger(v.unitsAvailable)&&v.unitsAvailable>0&&Date.parse(v.expiresAt)>now()).map(v=>({id:v.resourceId,offerId:v.offerId,name:v.name,type:v.type,withDriver:v.withDriver,startDate:v.startDate,endDate:v.endDate,totalPrice:v.totalPrice,unitsAvailable:v.unitsAvailable,seats:v.seats,currency:'IDR',priceType:'SIMULATED',simulation:true,expiresAt:v.expiresAt}));},
     async createHold(body,key){return status(await request('holds',{method:'POST',body,key}));},
-    async confirmHold(id,key){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/confirm',{method:'POST',key}));},
+    async confirmHold(id,key,payment){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/confirm',{method:'POST',key,...(payment?{body:{payment}}:{})}));},
     async releaseHold(id,key){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/release',{method:'POST',key}));},
     async getHold(id){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id));}
   };
 }
 export async function rentalCapability(env){
   if(!enabled(env))return {enabled:false,bookingAvailable:false};
-  try{await transportInterop(env).getCapabilities();await one(env.DB,'SELECT id FROM booking_interop_groups LIMIT 1');return {enabled:true,bookingAvailable:true};}
+  try{const cap=await transportInterop(env).getCapabilities();await one(env.DB,'SELECT id FROM booking_interop_groups LIMIT 1');return {enabled:true,bookingAvailable:true,...(cap.paymentSupported===true&&cap.paymentMode==='simulated'&&env.TRANSPORT_SIMULATED_PAYMENT_ENABLED==='true'?{paymentAvailable:true}:{})};}
   catch{return {enabled:true,bookingAvailable:false};}
 }
 export async function rentalOffers(env,dates,type,withDriver){
@@ -95,7 +95,7 @@ const load=(db,id)=>one(db,'SELECT * FROM booking_interop_groups WHERE id=?',id)
 function voucher(d){
   if(!d?.voucher)return null;
   const v=d.voucher;
-  return {bookingId:v.bookingId,vehicleId:v.vehicleId,startDate:v.startDate,endDate:v.endDate,withDriver:v.withDriver,totalPrice:v.totalPrice,currency:'IDR',priceType:'SIMULATED',simulation:true,paymentInstruction:'Pembayaran di penyedia rental saat pengambilan. Penugasan kendaraan dikonfirmasi staf.'};
+  return {bookingId:v.bookingId,vehicleId:v.vehicleId,startDate:v.startDate,endDate:v.endDate,withDriver:v.withDriver,totalPrice:v.totalPrice,currency:'IDR',priceType:'SIMULATED',simulation:true,paymentState:d.paymentState==='paid'?'paid':'unpaid',paymentChannel:v.paymentChannel==='partner_simulated'?'partner_simulated':'pickup',paymentInstruction:d.paymentState==='paid'?'Pembayaran tercatat pada JogjaTrans. Penugasan kendaraan dikonfirmasi staf.':'Pembayaran rental belum tercatat.'};
 }
 function result(row){
   return {provider:'transport',state:row.state,reservationState:row.provider_state||null,voucher:row.voucher_json?JSON.parse(row.voucher_json):null};
@@ -117,6 +117,27 @@ export async function rentalForHotel(env,bookingId,{reconcile=true}={}){
   }
   return result(row);
 }
+// Pay the existing rental, never create a new reservation. Amount and hold identity come from the provider.
+export async function payExistingRental(env,b,input){
+  if(b.status!=='confirmed')fail(409,'BOOKING_NOT_ACTIVE','Reservasi kamar tidak aktif.');
+  if(input?.consent!==true||input?.method!=='simulated')fail(400,'CONSENT_REQUIRED','Konfirmasikan pembayaran simulasi rental.');
+  if(env.TRANSPORT_SIMULATED_PAYMENT_ENABLED!=='true')fail(503,'TRANSPORT_PAYMENT_NOT_READY','Pembayaran rental belum tersedia.');
+  const client=transportInterop(env),cap=await client.getCapabilities();
+  if(cap.paymentSupported!==true||cap.paymentMode!=='simulated')fail(503,'TRANSPORT_PAYMENT_NOT_READY','Pembayaran rental belum tersedia.');
+  const db=env.DB,row=await one(db,'SELECT * FROM booking_interop_groups WHERE hotel_booking_id=?',b.id);
+  if(!row?.hold_id)fail(404,'NOT_FOUND','Reservasi rental tidak ditemukan.');
+  const current=await client.getHold(row.hold_id);
+  if(!matches(current,row)||current.reservationState!=='reserved')fail(409,'HOLD_NOT_ACTIVE','Reservasi rental belum aktif.');
+  if(!Number.isSafeInteger(input.expectedTotalPrice)||input.expectedTotalPrice!==current.totalPrice)fail(409,'OFFER_CHANGED','Periksa kembali tarif rental.');
+  if(current.paymentState==='paid')return result(await persistStatus(db,row,current));
+  if(current.paymentState!=='unpaid')fail(409,'INVALID_PAYMENT','Status pembayaran rental tidak dapat diproses.');
+  const key='pay-'+row.id,reference='PAY-'+row.id;
+  let paid;
+  try{paid=await client.confirmHold(row.hold_id,key,{method:'simulated',reference,amount:current.totalPrice});}
+  catch(e){try{paid=await client.getHold(row.hold_id);}catch{throw e;}}
+  if(!matches(paid,row)||paid.reservationState!=='reserved'||paid.totalPrice!==current.totalPrice||paid.paymentState!=='paid')fail(503,'TRANSPORT_UNKNOWN','Pembayaran belum dapat dipastikan. Periksa kembali reservasi yang sama.');
+  return result(await persistStatus(db,row,paid));
+}
 // A single durable journal, stable operation keys and a short lease protect replays.
 // On an ambiguous result no new hold/key or compensating cancellation is created.
 export async function bookWithRental({env,key,hotel,rental,dates,createHotel,lookupHotel}){
@@ -130,7 +151,8 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
   const holdKey='hold-'+id,roomKey='room-'+id,confirmKey='confirm-'+id,releaseKey='release-'+id;
   let row=await load(db,id);
   if(!row){
-    await client.getCapabilities();
+    const cap=await client.getCapabilities();
+    if(rental.payNow===true&&(env.TRANSPORT_SIMULATED_PAYMENT_ENABLED!=='true'||cap.paymentSupported!==true||cap.paymentMode!=='simulated'))fail(503,'TRANSPORT_PAYMENT_NOT_READY','Pembayaran simulasi rental langsung belum tersedia.');
     await run(db,"INSERT INTO booking_interop_groups(id,request_hash,external_ref,offer_id,state) VALUES(?,?,?,?,'HOLD_PENDING') ON CONFLICT(id) DO NOTHING",id,fp,external,rental.offerId);
     row=await load(db,id);
   }
@@ -206,7 +228,8 @@ export async function bookWithRental({env,key,hotel,rental,dates,createHotel,loo
       await update({hotel_booking_id:booking.bookingId,state:'VEHICLE_CONFIRMATION_PENDING'});
     }
     try{
-      const confirmed=await client.confirmHold(row.hold_id,confirmKey);
+      const payment=rental.payNow===true?{method:'simulated',reference:'PAY-'+id,amount:rental.expectedTotalPrice}:undefined;
+      const confirmed=await client.confirmHold(row.hold_id,confirmKey,payment);
       if(!matches(confirmed,row))throw Error('Unexpected confirm');
       await update({state:stateFrom(confirmed),provider_state:confirmed.reservationState,voucher_json:voucher(confirmed)?JSON.stringify(voucher(confirmed)):null});
     }catch(e){

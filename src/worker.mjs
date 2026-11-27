@@ -1,9 +1,10 @@
 import {peakUsage} from './room-inventory.mjs';
+import {wisataCheckoutStatus,bookWisataSimulated} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
-import {transportOrigin,rentalCapability,rentalOffers,bookWithRental,rentalForHotel} from './interop.mjs';
+import {transportOrigin,rentalCapability,rentalOffers,bookWithRental,rentalForHotel,payExistingRental} from './interop.mjs';
 /*
  * JogjaStay Cloudflare edition — adaptasi dari Hotel Service buatan Ai.
  * Database: Cloudflare D1, UI: frontend asli Ai, public/.
@@ -273,6 +274,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
   if(method==='GET'&&path==='/interop/rental/capabilities')return json(await rentalCapability(env));
+  if(method==='GET'&&path==='/interop/wisata/capabilities'){const s=await wisataCheckoutStatus(env,'');return json({bookingAvailable:s.bookingAvailable});}
   if(method==='GET'&&path==='/interop/rental/offers'){
     const driver=q.get('withDriver')||'false',type=q.get('type')||'mobil';
     if(!['true','false'].includes(driver)||!['mobil','motor'].includes(type)||(type==='motor'&&driver==='true'))fail(400,'INVALID_RENTAL_FILTER','Pilihan kendaraan tidak valid');
@@ -285,7 +287,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const hotel={hotelId:text(h.hotelId,'hotelId',true,40),roomId:text(h.roomId,'roomId',true,40),guestName:text(h.guestName,'guestName',true,100),guestEmail:text(h.guestEmail,'guestEmail',true,255),guestPhone:text(h.guestPhone,'guestPhone',true,20),guests:natural(h.guests,'guests',1,30),checkIn:h.checkIn,checkOut:h.checkOut,paymentMethod:h.paymentMethod??'',lookupMode:'email'};
     if(hotel.guestName.length<2||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hotel.guestEmail)||!/^[-+ 0-9]{9,20}$/.test(hotel.guestPhone)||!Number.isSafeInteger(r.expectedTotalPrice)||r.expectedTotalPrice<0)fail(400,'VALIDATION_ERROR','Periksa data tamu, kontak, dan harga penawaran.');
     const dates=rentalWindow(hotel.checkIn,hotel.checkOut);
-    const rental={offerId:r.offerId,expectedTotalPrice:r.expectedTotalPrice,consent:true};
+    const rental={offerId:r.offerId,expectedTotalPrice:r.expectedTotalPrice,consent:true,...(r.payNow===true?{payNow:true}:{})};
     const lookupHotel=async key=>{
       const stored=await one(db,'SELECT response FROM idempotency_keys WHERE key=?',await hash('website:'+key));
       return stored?JSON.parse(stored.response):null;
@@ -340,8 +342,17 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
-  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status))?$/);
+  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
+    if(m[2]==='rental-pay'){
+      if(partner)fail(403,'BOOKING_ACCESS_DENIED','Pembayaran rental hanya untuk pemesan website.');
+      if(method==='POST')return json(await payExistingRental(env,b,await requireBody(req)));
+    }
+    if(m[2]==='wisata-checkout'){
+      if(partner)fail(403,'BOOKING_ACCESS_DENIED','Checkout wisata hanya untuk pemesan website.');
+      if(method==='GET')return json(await wisataCheckoutStatus(env,id));
+      if(method==='POST')return json(await bookWisataSimulated(env,b,await requireBody(req)));
+    }
     if(m[2]==='interests'){
       if(partner)fail(403,'BOOKING_ACCESS_DENIED','Pilihan tambahan hanya untuk pemesan website');
       if(method==='GET')return json(await readPartnerInterests(db,id));

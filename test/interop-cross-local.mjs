@@ -11,7 +11,8 @@ assert.ok(token,'Local test token required');
 const db=new DatabaseSync(':memory:');
 db.exec(readFileSync('db/schema.sql','utf8'));db.exec(readFileSync('db/seed.sql','utf8'));
 const D1={prepare(sql){return{bind(...args){const s=db.prepare(sql);return{first:async()=>s.get(...args)||null,all:async()=>({results:s.all(...args)}),run:async()=>{const r=s.run(...args);return{meta:{changes:Number(r.changes),last_row_id:Number(r.lastInsertRowid)}};}};}};},async batch(stmts){db.exec('BEGIN');try{const out=[];for(const s of stmts)out.push(await s.run());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};
-const env={DB:D1,TRANSPORT_ORIGIN:base.origin,TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_PARTNER_TOKEN:token,ASSETS:{fetch:async()=>new Response('asset')},TRANSPORT_SERVICE:{async fetch(req){const url=new URL(req.url);assert.ok(url.pathname.startsWith('/api/v1/interop/'));return fetch(new URL(url.pathname+url.search,base),{method:req.method,headers:req.headers,body:req.method==='POST'&&req.body?await req.text():undefined,signal:AbortSignal.timeout(10000),redirect:'error'});}}};
+const paidMode=process.env.LOCAL_QA_SIMULATED_PAYMENT==='true';
+const env={DB:D1,...(paidMode?{TRANSPORT_SIMULATED_PAYMENT_ENABLED:'true'}:{}),TRANSPORT_ORIGIN:base.origin,TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_PARTNER_TOKEN:token,ASSETS:{fetch:async()=>new Response('asset')},TRANSPORT_SERVICE:{async fetch(req){const url=new URL(req.url);assert.ok(url.pathname.startsWith('/api/v1/interop/'));return fetch(new URL(url.pathname+url.search,base),{method:req.method,headers:req.headers,body:req.method==='POST'&&req.body?await req.text():undefined,signal:AbortSignal.timeout(10000),redirect:'error'});}}};
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
 const room=db.prepare('SELECT id,hotel_id FROM rooms WHERE capacity>=1 AND total_units>0 LIMIT 1').get();
 const hotel={hotelId:room.hotel_id,roomId:room.id,guestName:'Local Cross QA',guestEmail:'guest@example.test',guestPhone:'0000000000',guests:1,checkIn:day(30),checkOut:day(32),paymentMethod:'tunai',lookupMode:'email'};
@@ -21,10 +22,10 @@ const call=async(path,{method='GET',body,key,headers={}}={})=>{
  return {status:response.status,data:await response.json()};
 };
 const query='/interop/rental/offers?checkIn='+hotel.checkIn+'&checkOut='+hotel.checkOut+'&type=mobil';
-const capabilities=await call('/interop/rental/capabilities');assert.deepEqual(capabilities.data,{enabled:true,bookingAvailable:true});
+const capabilities=await call('/interop/rental/capabilities');assert.deepEqual(capabilities.data,{enabled:true,bookingAvailable:true,...(paidMode?{paymentAvailable:true}:{})});
 const offers=await call(query);assert.equal(offers.status,200,JSON.stringify(offers.data));
 const offer=offers.data.vehicles.find(v=>v.id==='BRIO')||offers.data.vehicles[0];assert.ok(offer);
-const payload={hotel,rental:{offerId:offer.offerId,expectedTotalPrice:offer.totalPrice,consent:true}};
+const payload={hotel,rental:{offerId:offer.offerId,expectedTotalPrice:offer.totalPrice,consent:true,...(paidMode?{payNow:true}:{})}};
 const submit=(key,body=payload)=>call('/interop/rental/checkout',{method:'POST',body,key});
 const key=crypto.randomUUID(),first=await submit(key);
 assert.equal(first.status,201,JSON.stringify(first.data));assert.equal(first.data.rentalInterop.state,'RESERVED');assert.ok(first.data.rentalInterop.voucher.bookingId);
@@ -32,7 +33,7 @@ const replay=await submit(key);assert.equal(replay.data.bookingId,first.data.boo
 const journal=db.prepare('SELECT * FROM booking_interop_groups').get();
 const provider=async(path)=>{const res=await fetch(new URL('/api/v1/interop/'+path,base),{headers:{Authorization:'Bearer '+token},redirect:'error'});return {status:res.status,data:await res.json()};};
 const confirmed=await provider('holds/'+journal.hold_id);
-assert.equal(confirmed.status,200);assert.equal(confirmed.data.reservationState,'reserved');assert.equal(confirmed.data.paymentState,'unpaid');assert.equal(confirmed.data.fulfillmentState,'recorded');
+assert.equal(confirmed.status,200);assert.equal(confirmed.data.reservationState,'reserved');assert.equal(confirmed.data.paymentState,paidMode?'paid':'unpaid');assert.equal(first.data.rentalInterop.voucher.paymentState,paidMode?'paid':'unpaid');assert.equal(confirmed.data.fulfillmentState,'recorded');
 assert.equal(confirmed.data.externalRef,journal.external_ref);
 const after=(await call(query)).data.vehicles.find(v=>v.id===offer.id)?.unitsAvailable||0;
 assert.equal(after,offer.unitsAvailable-1);
@@ -45,5 +46,5 @@ const release=await provider('holds/'+released.hold_id);assert.equal(release.dat
 assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,1);
 assert.equal((await call(query)).data.vehicles.find(v=>v.id===other.id)?.unitsAvailable,other.unitsAvailable);
 const detail=await call('/hotel-bookings/'+first.data.bookingId,{headers:{'X-Booking-Email':encodeURIComponent(hotel.guestEmail)}});assert.equal(detail.data.rentalInterop.state,'RESERVED');
-console.log('PASS actual Rust provider HTTP + local Hotel worker/D1 adapter: offers, reserve, replay, room failure release, inventory, authorized status. No production writes.');
+console.log('PASS actual Rust provider HTTP + local Hotel worker/D1 adapter: offers, reserve, replay, room failure release, inventory, authorized status, payment='+confirmed.data.paymentState+'. No production writes.');
 db.close();
