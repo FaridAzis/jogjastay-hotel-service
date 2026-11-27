@@ -707,7 +707,7 @@ function openBooking(r) {
           <details class="booking-addon" id="preBookingRental" hidden><summary>Rental kendaraan <span class="checkout-optional">Opsional</span></summary><p data-rental-flow>Pilih mobil atau motor dan periksa ketersediaan.</p>${rentalPickerMarkup()}<label class="interest-check" data-rental-consent-wrap hidden><input type="checkbox" name="rentalConsent"><span>Saya setuju nama dan nomor telepon dikirim ke JogjaTrans untuk reservasi kendaraan. Status pembayaran kendaraan ditampilkan terpisah.</span></label></details><p class="hint" id="rentalCapabilityNote" hidden></p>
           <section class="booking-addon" aria-label="Rencana wisata tambahan">
             <h3>Wisata <span class="checkout-optional">Opsional</span></h3>
-            <p>Cek harga dan kuota tiket. Saat ini pilihan wisata hanya disimpan sebagai rencana, bukan tiket yang sudah dipesan.</p>
+            <p id="wisataCheckoutNote">Cek harga dan kuota tiket. Kesiapan pembayaran wisata sedang diperiksa.</p>
             <label class="field"><span>Tempat wisata</span>
               <select id="addonDestination" disabled><option value="">Memuat destinasi wisata…</option></select>
             </label>
@@ -725,7 +725,7 @@ function openBooking(r) {
           <section class="booking-addon-summary" id="rentalCheckoutSummary" aria-label="Pilihan rental" hidden>
             <div><span>Rental kendaraan (opsional)</span><b data-rental-summary-name></b></div>
             <small data-rental-summary-status></small>
-            <label class="interest-check" id="rentalPayNowWrap" hidden><input type="checkbox" name="rentalPayNow"><span>Bayar rental langsung (simulasi) saat reservasi. Tidak ada transfer uang.</span></label>
+            <p class="hint" id="rentalPayNowWrap" hidden>Rental masuk total pembayaran JogjaStay pada langkah berikutnya.</p>
             <div class="booking-addon-actions">
               <button type="button" class="btn btn-light btn-sm" id="editCheckoutRental">Lengkapi rental</button>
               <button type="button" class="btn btn-light btn-sm" id="removeCheckoutRental">Hapus rental — pesan kamar saja</button>
@@ -733,8 +733,8 @@ function openBooking(r) {
           </section>
           <section class="checkout-section checkout-review" aria-labelledby="checkoutReviewTitle">
             <h3 id="checkoutReviewTitle">Ringkasan &amp; pembayaran</h3>
-          <label class="field checkout-method"><span>Metode pembayaran kamar</span><select name="paymentMethod" required><option value="">Pilih metode</option><option value="tunai">Tunai</option><option value="transfer">Transfer bank</option><option value="qris">QRIS</option></select></label>
-          <p class="hint">Setelah reservasi tercatat, lanjutkan pembayaran simulasi kamar di JogjaStay.</p>
+          <label class="field checkout-method"><span>Metode pembayaran simulasi</span><select name="paymentMethod" required><option value="">Pilih metode</option><option value="tunai">Tunai</option><option value="transfer">Transfer bank</option><option value="qris">QRIS</option></select></label>
+          <p class="hint">Setelah reservasi tercatat, bayar layanan yang siap dibayar dari JogjaStay.</p>
             <div class="checkout-cost" id="checkoutCost" aria-live="polite" aria-atomic="true"></div>
             <div class="checkout-demo-note">Simulasi akademik · Tidak ada transfer uang atau pemesanan hotel nyata.</div>
             <div class="form-error" id="bookErr" role="alert"></div>
@@ -755,15 +755,16 @@ function openBooking(r) {
     const wisataTotal=wisata&&Number.isFinite(Number(wisata.total))?Number(wisata.total):0;
     const line=(name,value,detail='')=>'<div class="checkout-cost-line"><span>'+esc(name)+(detail?'<small>'+esc(detail)+'</small>':'')+'</span><b>'+rupiah(value)+'</b></div>';
     cost.innerHTML=line('Kamar · '+r.nights+' malam',roomTotal,'Tagihan kamar')+
-      (vehicle?line(vehicle.name,rentalTotal,interopMode?(rentalPaymentAvailable&&payRental.checked?'Dibayar saat reservasi (simulasi)':'Reservasi rental · belum dibayar'):'Rencana rental · belum dipesan'):'')+
-      (wisata?line(wisata.name+' · '+wisata.qty+' tiket',wisataTotal,'Rencana wisata · belum dipesan'):'')+
+      (vehicle?line(vehicle.name,rentalTotal,interopMode?(rentalPaymentAvailable?'Termasuk pembayaran berikutnya':'Pembayaran rental belum tersedia'):'Rencana rental · belum dipesan'):'')+
+      (wisata?line(wisata.name+' · '+wisata.qty+' tiket',wisataTotal,wisataPaymentAvailable?'Termasuk pembayaran berikutnya':'Rencana wisata · belum dapat dibayar'):'')+
       (vehicle||wisata?'<div class="checkout-cost-estimate"><span>Total perkiraan perjalanan</span><b>'+rupiah(roomTotal+rentalTotal+wisataTotal)+'</b></div>':'')+
-      (vehicle&&rentalPaymentAvailable&&payRental.checked?'<div class="checkout-cost-line"><span>Rental dibayar saat reservasi<small>Simulasi, terpisah dari kamar</small></span><b>'+rupiah(rentalTotal)+'</b></div>':'')+
-      '<div class="checkout-cost-due"><span>Tagihan kamar<small>Dibayar di langkah berikutnya</small></span><strong>'+rupiah(roomTotal)+'</strong></div>';
+      '<div class="checkout-cost-due"><span>Total pembayaran<small>Dibayar di langkah berikutnya (simulasi)</small></span><strong>'+rupiah(roomTotal+(interopMode&&rentalPaymentAvailable?rentalTotal:0)+(wisataPaymentAvailable?wisataTotal:0))+'</strong></div>'+
+      ((vehicle&&!(interopMode&&rentalPaymentAvailable))||(wisata&&!wisataPaymentAvailable)?'<p class="checkout-section-note">Layanan yang belum siap dibayar tidak masuk tagihan.</p>':'');
+    form.querySelector('#bookBtn').textContent='Pesan & lanjut bayar · '+rupiah(roomTotal+(interopMode&&rentalPaymentAvailable?rentalTotal:0)+(wisataPaymentAvailable?wisataTotal:0));
   }
   const rentalRoot=form.querySelector('#preBookingRental'),consentWrap=rentalRoot.querySelector('[data-rental-consent-wrap]'),consent=form.elements.rentalConsent;
-  let interopMode=false,rentalPaymentAvailable=false;
-  const payRental=form.elements.rentalPayNow,payRentalWrap=form.querySelector('#rentalPayNowWrap');
+  let interopMode=false,rentalPaymentAvailable=false,wisataPaymentAvailable=false;
+  const payRentalWrap=form.querySelector('#rentalPayNowWrap');
   const rentalSummary=form.querySelector('#rentalCheckoutSummary'),phone=form.elements.guestPhone;
   const validRentalPhone=()=>/^[-+ 0-9]{9,20}$/.test(phone.value.trim())&&phone.value.replace(/\D/g,'').length>=9;
   const rentalError=()=>form.querySelector('#bookErr');
@@ -772,7 +773,7 @@ function openBooking(r) {
     checkoutVehicle=v;
     consentWrap.hidden=!(interopMode&&v);
     payRentalWrap.hidden=!(interopMode&&v&&rentalPaymentAvailable);
-    if(payRentalWrap.hidden)payRental.checked=false;
+ 
     renderCheckoutCost();
     const hasKind=!!rentalRoot.querySelector('[data-rental-kind]').value;
     rentalSummary.hidden=!v&&!hasKind;
@@ -784,7 +785,7 @@ function openBooking(r) {
     }
     rentalSummary.querySelector('[data-rental-summary-name]').textContent=v.name;
     rentalSummary.querySelector('[data-rental-summary-status]').textContent=interopMode
-      ? (consent.checked&&validRentalPhone()?'Kontak dan persetujuan lengkap. Rental dipesan terpisah dari tagihan kamar.':'Rental dipilih. Lengkapi persetujuan dan nomor HP, atau hapus rental untuk memesan kamar saja.')
+      ? (consent.checked&&validRentalPhone()?(rentalPaymentAvailable?'Kontak dan persetujuan lengkap. Rental masuk total pembayaran.':'Kontak dan persetujuan lengkap. Pembayaran rental belum tersedia.'):'Rental dipilih. Lengkapi persetujuan dan nomor HP, atau hapus rental untuk memesan kamar saja.')
       : 'Rental hanya masuk rencana; pemesanan dilanjutkan di JogjaTrans.';
     if(consent.checked&&validRentalPhone())clearRentalError();
   }
@@ -800,7 +801,12 @@ function openBooking(r) {
     rentalPicker.clear();clearRentalError();form.querySelector('#bookBtn').focus();
   });
   consent.addEventListener('change',()=>syncRentalSummary(rentalPicker.get()));
-  payRental.addEventListener('change',renderCheckoutCost);
+  api('/interop/wisata/capabilities').then(cap=>{
+    if(!form.isConnected)return;
+    wisataPaymentAvailable=cap.bookingAvailable===true;
+    form.querySelector('#wisataCheckoutNote').textContent=wisataPaymentAvailable?'Tiket pilihan masuk pembayaran JogjaStay.':'Pembayaran wisata belum tersedia dari mitra. Pilihan hanya rencana dan tidak ditagihkan.';
+    renderAddonSummary();
+  }).catch(()=>{if(form.isConnected)form.querySelector('#wisataCheckoutNote').textContent='Pembayaran wisata belum tersedia. Pilihan hanya rencana.';});
   phone.addEventListener('input',()=>syncRentalSummary(rentalPicker.get()));
   api('/interop/rental/capabilities').then(cap=>{
     if(!form.isConnected)return;
@@ -812,7 +818,7 @@ function openBooking(r) {
       return;
     }
     rentalRoot.hidden=false;
-    if(interopMode)rentalRoot.querySelector('[data-rental-flow]').textContent=rentalPaymentAvailable?'Pilih kendaraan, setujui pengiriman kontak, dan pilih apakah ingin membayar rental secara simulasi saat reservasi.':'Pilih kendaraan yang tersedia; pembayaran rental langsung belum aktif.';
+    if(interopMode)rentalRoot.querySelector('[data-rental-flow]').textContent=rentalPaymentAvailable?'Pilih kendaraan dan setujui pengiriman kontak. Rental akan masuk total pembayaran.':'Pilih kendaraan yang tersedia; pembayaran rental langsung belum aktif.';
   }).catch(()=>{if(form.isConnected)rentalRoot.hidden=false;});
 
   const addonState = { destinations: [], quote: null, chosen: null, request: 0 };
@@ -828,7 +834,7 @@ function openBooking(r) {
     checkoutWisata=choice;renderCheckoutCost();
     addonSummary.innerHTML = choice
       ? `<div><span>Tiket ${esc(choice.name)} (${choice.qty})</span><b>${rupiah(choice.total)}</b></div>
-         <small>Wisata baru masuk rencana. Tiket belum dipesan/dibayar dan harga dapat berubah.</small>
+         <small>${wisataPaymentAvailable?'Tiket masuk total pembayaran. Harga dan kuota akan divalidasi ulang.':'Wisata baru masuk rencana. Pembayaran mitra belum tersedia.'}</small>
          <button type='button' class='btn btn-light btn-sm' id='addonRemove'>Hapus wisata</button>`
       : `<small>Belum ada wisata ditambahkan ke rencana.</small>`;
     const remove = addonSummary.querySelector('#addonRemove');
@@ -936,9 +942,9 @@ function openBooking(r) {
         (!consent.checked?consent:phone).focus();
         return;
       }
-      const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true,...(rentalPaymentAvailable&&payRental.checked?{payNow:true}:{})}}:hotel);
+      const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true}}:hotel);
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
-      frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey};
+      frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey,payRental:rentalPaymentAvailable&&direct,payWisata:wisataPaymentAvailable&&!!selectedAddon};
     }
     btn.disabled=true;btn.textContent='Memproses…';errBox.textContent='';
     try{
@@ -946,7 +952,7 @@ function openBooking(r) {
       const res=await api(x.direct?'/interop/rental/checkout':'/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':x.key},body:x.body});
       if(!res.bookingId)throw Error('Status reservasi belum dapat dipastikan.');
       store.add(res.bookingId);
-      showSuccess({...res,paymentMethod:res.paymentMethod||x.paymentMethod},r,x.name,x.selectedAddon,x.stay,x.direct?null:x.selectedVehicle,x.email);
+      showSuccess({...res,paymentMethod:res.paymentMethod||x.paymentMethod},r,x.name,x.selectedAddon,x.stay,x.direct?null:x.selectedVehicle,x.email,{rental:x.payRental,wisata:x.payWisata});
       frozen=null;loadRooms();renderRecent();
     }catch(err){
       const safeToChange=['ROOM_UNAVAILABLE','NOT_AVAILABLE','INVALID_OFFER','OFFER_CHANGED','HOLD_NOT_ACTIVE','HOLD_EXPIRED','HOLD_RELEASED','INTEROP_NOT_CONFIGURED','UNAUTHORIZED','INVALID_TOKEN','BAD_JSON','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','UNSUPPORTED_MEDIA_TYPE','INVALID_EXTERNAL_REF','INVALID_REQUEST','INVALID_CUSTOMER','VALIDATION_ERROR','CONSENT_REQUIRED','TRANSPORT_INTEROP_DISABLED','TRANSPORT_NOT_READY','TRANSPORT_PAYMENT_NOT_READY','INVALID_PAYMENT'].includes(err.code);
@@ -971,8 +977,13 @@ function rentalInteropMarkup(data,allowPay=true){
   const v=data.voucher;
   return '<div class="booking-added-plan" role="status"><b>'+esc(labels[data.state]||'Status kendaraan sedang diverifikasi')+'</b>'+(v?'<p>Kode rental: '+esc(v.bookingId)+' · '+esc(v.vehicleId)+'</p><p>Tarif rental '+rupiah(v.totalPrice)+' (simulasi, terpisah dari tagihan kamar).</p><small>'+esc(v.paymentState==='paid'?(v.paymentChannel==='partner_simulated'?'Pembayaran simulasi tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.':'Pembayaran tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.'):'Pembayaran belum tercatat pada JogjaTrans. Penugasan kendaraan tetap oleh staf.')+'</small>'+(allowPay&&data.state==='RESERVED'&&v.paymentState!=='paid'?'<button type="button" class="btn btn-primary btn-block" data-pay-existing-rental>Bayar rental · '+rupiah(v.totalPrice)+'</button>':''):'<p>Jangan membuat reservasi rental baru sebelum status dipastikan.</p>')+'</div>';
 }
-function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='') {
-  const payBtnHtml = `<button class="btn btn-primary btn-block" id="payRoomNow">Bayar kamar · ${rupiah(res.totalPrice)}</button><button class="btn btn-light btn-block" id="goManage">Kelola reservasi</button>`;
+function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.checkIn,checkOut:state.checkOut}, selectedVehicle=null, email='',paymentOptions={}) {
+  const rental=res.rentalInterop?.voucher;
+  const includeRental=paymentOptions.rental&&res.rentalInterop?.state==='RESERVED'&&rental?.paymentState!=='paid'&&!!rental;
+  const includeWisata=paymentOptions.wisata&&!!selectedAddon;
+  const totalDue=res.totalPrice+(includeRental?rental.totalPrice:0)+(includeWisata?selectedAddon.total:0);
+  const combined=includeRental||includeWisata;
+  const payBtnHtml = `<button class="btn btn-primary btn-block" id="payRoomNow">${combined?'Bayar pesanan':'Bayar kamar'} · ${rupiah(totalDue)}</button><button class="btn btn-light btn-block" id="goManage">Kelola reservasi</button>`;
   openModal(`
     <div class="success checkout-success">
       <div class="checkout-progress" aria-label="Tahapan reservasi"><span>1. Pesanan ✓</span><span aria-current="step">2. Pembayaran</span><span>3. Bukti</span></div>
@@ -991,12 +1002,19 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
         <div><span>Status pembayaran</span><b>Belum dibayar</b></div>
         <div class="tot"><span>Tagihan kamar</span><span>${rupiah(res.totalPrice)}</span></div>
       </div>
-      <div class="checkout-pay-next"><h3>Lanjutkan pembayaran kamar</h3><p>Reservasi sudah tercatat, tetapi kamar belum dibayar. Pembayaran berikut adalah simulasi.</p><div class="btns">${payBtnHtml}</div></div>
+      <div class="checkout-pay-next"><h3>Lanjutkan pembayaran</h3>
+        <div class="checkout-cost"><div class="checkout-cost-line"><span>Kamar</span><b>${rupiah(res.totalPrice)}</b></div>
+        ${includeRental?`<div class="checkout-cost-line"><span>Rental</span><b>${rupiah(rental.totalPrice)}</b></div>`:''}
+        ${includeWisata?`<div class="checkout-cost-line"><span>Tiket wisata</span><b>${rupiah(selectedAddon.total)}</b></div>`:''}
+        <div class="checkout-cost-due"><span>Total pembayaran</span><strong>${rupiah(totalDue)}</strong></div></div>
+        <p>Pembayaran simulasi; status tiap layanan dikonfirmasi oleh provider masing-masing.</p>
+        ${paymentOptions.rental&&!includeRental&&rental?.paymentState!=='paid'?'<p>Rental belum terkonfirmasi, sehingga belum masuk tagihan. Periksa status reservasi sebelum membayar.</p>':''}
+        <div class="btns">${payBtnHtml}</div></div>
       ${selectedAddon ? `<div class="booking-added-plan">
         <b>Rencana wisata (belum dipesan)</b>
         <p>${esc(selectedAddon.name)} · ${esc(selectedAddon.visitDate)} · ${selectedAddon.qty} tiket</p>
         <div><span>Perkiraan tiket</span><b>${rupiah(selectedAddon.total)}</b></div>
-        <small>Tiket wisata belum dipesan/dibayar dan bukan bagian tagihan kamar.</small>
+        <small>${includeWisata?'Tiket masuk total pembayaran setelah kuota dan harga dikonfirmasi.':'Tiket belum dipesan/dibayar dan tidak masuk total pembayaran saat ini.'}</small>
         <button type="button" class="btn btn-light btn-block" id="paySelectedWisata">Pesan &amp; bayar tiket (simulasi)</button>
       </div>` : ''}
       ${rentalInteropMarkup(res.rentalInterop)}
@@ -1005,7 +1023,11 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
     </div>`, true);
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, email, true); };
-  $('#payRoomNow').onclick = () => openRoomPayment({bookingId:res.bookingId,totalPrice:res.totalPrice,payment:{method:res.paymentMethod}},email);
+  $('#payRoomNow').onclick = () => {
+    const b={...res,payment:{method:res.paymentMethod,status:'unpaid'},hotelId:r.hotelId,checkIn:stay.checkIn,checkOut:stay.checkOut};
+    if(combined)openCombinedPayment(b,email,{rental:includeRental,wisata:includeWisata?selectedAddon:null});
+    else openRoomPayment(b,email);
+  };
   bindRentalPay(panel,res,email);
   const ticket=$('#paySelectedWisata');if(ticket)ticket.onclick=()=>openWisataCheckout({bookingId:res.bookingId,hotelId:r.hotelId,checkIn:stay.checkIn,checkOut:stay.checkOut},email,selectedAddon);
   mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]},!!res.rentalInterop);
@@ -1070,7 +1092,8 @@ function bookingCard(b) {
       ? `<div><small>Catatan pembayaran (bukan transaksi)</small><div class="amount">${rupiah(b.payment.paidAmount)}</div></div>`
       : `<div><small>Perkiraan biaya</small><div class="amount">${rupiah(b.totalPrice)}</div><small>${esc(PAYMENT_METHOD_LABEL[b.payment.method] || "Metode belum dipilih")} · Belum dibayar</small></div>`;
   const actions = b.status === 'confirmed' ? `
-      ${b.payment.status==='unpaid'?'<button class="btn btn-primary" id="actPayRoom">Bayar kamar (simulasi)</button>':''}
+      ${b.payment.status==='unpaid'&&b.rentalInterop?.state==='RESERVED'&&b.rentalInterop.voucher?.paymentState!=='paid'&&b.rentalInterop.voucher?'<button class="btn btn-primary" id="actPayAll">Bayar kamar &amp; rental · '+rupiah(b.totalPrice+b.rentalInterop.voucher.totalPrice)+'</button>':''}
+      ${b.payment.status==='unpaid'?'<button class="btn btn-light" id="actPayRoom">Bayar kamar saja (simulasi)</button>':''}
       <button class="btn btn-light" id="actPayWisata">Pesan &amp; bayar tiket wisata</button>
       ${c.allowed ? '<button class="btn btn-ghost" id="actCancel" style="color:var(--bad);border-color:var(--bad)">Batalkan booking</button>' : ''}` : '';
   return `
@@ -1097,6 +1120,7 @@ function bookingCard(b) {
 }
 
 function bindBookingActions(b,email) {
+  const all=$('#actPayAll');if(all)all.onclick=()=>openCombinedPayment(b,email,{rental:true,wisata:null});
   const pay=$('#actPayRoom');if(pay)pay.onclick=()=>openRoomPayment(b,email);
   bindRentalPay($('#lookupResult'),b,email);
   const ticket=$('#actPayWisata');if(ticket)ticket.onclick=()=>openWisataCheckout(b,email);
@@ -1207,6 +1231,74 @@ async function openWisataCheckout(b,email,initial=null){
       if(form.isConnected){btn.disabled=false;btn.textContent=submitted?'Periksa dan coba pesanan yang sama':'Konfirmasi tiket';}
     };
   }catch(e){if(msg.isConnected)msg.textContent=e.message;}
+}
+
+// One confirmation, independent provider results; do not claim atomic payment.
+function openCombinedPayment(b,email,{rental=false,wisata=null}={}){
+  const v=b.rentalInterop?.voucher,base='/hotel-bookings/'+encodeURIComponent(b.bookingId),headers=bookingHeaders(email);
+  const rows=[{id:'room',label:'Kamar',amount:b.totalPrice,paid:b.payment?.status==='paid'}];
+  if(rental&&v)rows.push({id:'rental',label:'Rental · '+v.vehicleId,amount:v.totalPrice,paid:v.paymentState==='paid'});
+  if(wisata)rows.push({id:'wisata',label:'Tiket '+wisata.name,amount:wisata.total,paid:false});
+  const methods=Object.entries(PAYMENT_METHOD_LABEL).map(([key,label])=>'<option value="'+esc(key)+'" '+(key===b.payment?.method?'selected':'')+'>'+esc(label)+'</option>').join('');
+  openModal(`<div class="dialog checkout-payment"><div class="checkout-progress"><span>1. Pesanan ✓</span><span aria-current="step">2. Pembayaran</span><span>3. Bukti</span></div>
+    <h2>Bayar pesanan</h2><p>Kode reservasi: <b>${esc(b.bookingId)}</b></p><div id="combinedCost" class="checkout-cost" aria-live="polite"></div>
+    <form class="form" id="combinedPaymentForm"><label class="field"><span>Metode pembayaran simulasi kamar</span><select name="method" required>${methods}</select></label>
+    <p class="hint">Rental dan tiket dicatat sebagai pembayaran simulasi pada provider masing-masing. Tidak ada uang yang berpindah.</p>
+    <label class="interest-check"><input name="consent" type="checkbox" required><span>Saya mengonfirmasi pembayaran simulasi semua layanan dalam tagihan ini.${wisata?' Saya juga setuju data kontak pemesanan dikirim ke Wisata Jogja untuk reservasi tiket.':''}</span></label>
+    <p id="combinedPaymentError" class="form-error" role="alert"></p><button type="submit" id="combinedPaymentSubmit" class="btn btn-primary btn-block">Konfirmasi pembayaran</button>
+    <button type="button" id="combinedPaymentBack" class="btn btn-light btn-block">Kembali ke reservasi</button></form></div>`,true);
+  const form=$('#combinedPaymentForm'),btn=$('#combinedPaymentSubmit'),err=$('#combinedPaymentError'),back=$('#combinedPaymentBack'),cost=$('#combinedCost');
+  back.onclick=()=>{closeModal();lookup(b.bookingId,email,true);};
+  const post=(path,body)=>api(base+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+  function render(){
+    const due=rows.filter(x=>!x.paid).reduce((s,x)=>s+x.amount,0);
+    cost.innerHTML=rows.map(x=>'<div class="checkout-cost-line"><span>'+esc(x.label)+'<small>'+(x.paid?'Pembayaran tercatat':'Belum dibayar')+'</small></span><b>'+rupiah(x.amount)+'</b></div>').join('')+'<div class="checkout-cost-due"><span>Total belum dibayar</span><strong>'+rupiah(due)+'</strong></div>';
+    btn.textContent=due?'Konfirmasi pembayaran · '+rupiah(due):'Lihat bukti pembayaran';
+  }
+  render();
+  form.onsubmit=async e=>{
+    e.preventDefault();if(btn.disabled||!form.elements.consent.checked)return;
+    btn.disabled=true;back.disabled=true;err.textContent='';const method=form.elements.method.value;form.elements.method.disabled=true;
+    try{
+      const current=await api(base,{headers});
+      if(current.bookingId!==b.bookingId||current.totalPrice!==b.totalPrice||current.status!=='confirmed')throw Error('Reservasi atau harga kamar berubah. Buka ulang reservasi.');
+      const room=rows[0];room.paid=current.payment?.status==='paid';if(!room.paid&&current.payment?.status!=='unpaid')throw Error('Status pembayaran kamar tidak dapat diproses.');
+      const rr=rows.find(x=>x.id==='rental'),wr=rows.find(x=>x.id==='wisata');
+      if(rr){
+        const latest=current.rentalInterop?.voucher;
+        if(current.rentalInterop?.state!=='RESERVED'||latest?.bookingId!==v.bookingId||latest.totalPrice!==rr.amount)throw Error('Reservasi atau harga rental berubah.');
+        rr.paid=latest.paymentState==='paid';
+        if(!rr.paid){const cap=await api('/interop/rental/capabilities');if(!cap.paymentAvailable)throw Error('Pembayaran rental belum tersedia. Belum ada pembayaran baru dilakukan.');}
+      }
+      if(wr){
+        const status=await api(base+'/wisata-checkout',{headers}),selection=status.checkout?.selection;
+        if(selection&&(String(selection.destinationId)!==String(wisata.destinationId)||selection.visitDate!==wisata.visitDate||selection.qty!==wisata.qty||selection.expectedTotalPrice!==wr.amount))throw Error('Pilihan tiket tersimpan berbeda.');
+        if(status.checkout?.state==='FAILED')throw Error('Reservasi tiket gagal. Periksa sebelum membayar.');
+        wr.paid=status.checkout?.state==='PAID'&&status.checkout?.voucher?.totalPrice===wr.amount;
+        if(!wr.paid&&!status.bookingAvailable)throw Error('Pembayaran wisata belum tersedia. Belum ada pembayaran baru dilakukan.');
+      }
+      render();
+      if(wr&&!wr.paid){
+        const out=await post('/wisata-checkout',{destinationId:String(wisata.destinationId),visitDate:wisata.visitDate,qty:wisata.qty,expectedTotalPrice:wr.amount,consent:true});
+        if(out.state!=='PAID'||out.voucher?.paymentState!=='paid'||out.voucher.totalPrice!==wr.amount)throw Error('Pembayaran wisata belum dapat dipastikan.');
+        wr.paid=true;render();
+      }
+      if(rr&&!rr.paid){
+        const out=await post('/rental-pay',{method:'simulated',consent:true,expectedTotalPrice:rr.amount});
+        if(out.state!=='RESERVED'||out.voucher?.paymentState!=='paid'||out.voucher.bookingId!==v.bookingId||out.voucher.totalPrice!==rr.amount)throw Error('Pembayaran rental belum dapat dipastikan.');
+        rr.paid=true;render();
+      }
+      if(!room.paid){
+        let paid;try{paid=await post('/pay',{method});}catch(e){paid=await api(base,{headers});if(paid.payment?.status!=='paid')throw e;}
+        if(paid.bookingId!==b.bookingId||paid.payment?.status!=='paid'||paid.payment.paidAmount!==room.amount)throw Error('Pembayaran kamar belum dapat dipastikan.');
+        room.paid=true;render();
+      }
+      if(!form.isConnected)return;
+      const receipt=rows.map(x=>'<div class="checkout-cost-line"><span>'+esc(x.label)+' · tercatat</span><b>'+rupiah(x.amount)+'</b></div>').join('');
+      openModal(`<div class="dialog checkout-payment"><div class="checkout-progress"><span>1. Pesanan ✓</span><span>2. Pembayaran ✓</span><span aria-current="step">3. Bukti</span></div><h2>Pembayaran pesanan tercatat</h2><p>Kode reservasi: ${esc(b.bookingId)}</p><div class="checkout-cost">${receipt}<div class="checkout-cost-due"><span>Total tercatat (simulasi)</span><strong>${rupiah(rows.reduce((s,x)=>s+x.amount,0))}</strong></div></div><p>Semua layanan dalam tagihan ini telah dikonfirmasi. Tidak ada uang yang berpindah.</p><button id="combinedReceiptBack" class="btn btn-primary btn-block">Kelola reservasi</button></div>`,true);
+      $('#combinedReceiptBack').onclick=()=>{closeModal();lookup(b.bookingId,email,true);};
+    }catch(e){if(form.isConnected){render();err.textContent=e.message+' Status layanan yang sudah tercatat tetap berlaku. Gunakan tombol yang sama untuk memeriksa dan melanjutkan sisa pembayaran.';btn.disabled=false;back.disabled=false;form.elements.method.disabled=false;}}
+  };
 }
 
 function openRoomPayment(b,email) {

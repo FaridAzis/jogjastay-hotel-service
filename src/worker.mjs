@@ -274,6 +274,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
   if(method==='GET'&&path==='/interop/rental/capabilities')return json(await rentalCapability(env));
+  if(method==='GET'&&path==='/interop/wisata/capabilities'){const s=await wisataCheckoutStatus(env,'');return json({bookingAvailable:s.bookingAvailable});}
   if(method==='GET'&&path==='/interop/rental/offers'){
     const driver=q.get('withDriver')||'false',type=q.get('type')||'mobil';
     if(!['true','false'].includes(driver)||!['mobil','motor'].includes(type)||(type==='motor'&&driver==='true'))fail(400,'INVALID_RENTAL_FILTER','Pilihan kendaraan tidak valid');
