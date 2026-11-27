@@ -7,7 +7,7 @@ const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,re
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),d1=day(10),d2=day(12);
 const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
 const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
-let writes=[],ready=true,lose=true,roomPaid=false,losePay=true;
+let writes=[],ready=true,lose=true,roomPaid=false,losePay=true,rentalPayReady=false,ticketReady=false,ticketCheckout=null;
 const server=createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost'),p=u.pathname;
  const reply=(body,type='application/json',status=200)=>{res.writeHead(status,{'Content-Type':type});res.end(body)};
@@ -15,11 +15,12 @@ const server=createServer(async(req,res)=>{
  if(p==='/'||p==='/app.js'||p==='/style.css')return reply(assets[p==='/'?'index.html':p.slice(1)],p==='/'?'text/html':p.endsWith('.js')?'application/javascript':'text/css');
  if(p==='/api/v1/hotels')return json([hotel]);
  if(p==='/api/v1/rooms')return json([room]);
- if(p==='/api/v1/interop/rental/capabilities')return json({enabled:true,bookingAvailable:ready});
+ if(p==='/api/v1/interop/rental/capabilities')return json({enabled:true,bookingAvailable:ready,...(rentalPayReady?{paymentAvailable:true}:{})});
  if(p==='/api/v1/interop/rental/offers')return json({vehicles:[{id:'BRIO',offerId:'OFFER-TEST',name:'Honda Brio',type:'mobil',withDriver:false,startDate:d1,endDate:d2,totalPrice:750000}]});
  if(p==='/api/v1/hotels/H-TEST/recommendations')return json({destinations:[{wisataId:1,name:'Taman Sari (Istana Air)',city:'Yogyakarta'}]});
  if(p==='/api/v1/wisata/destinations/1/availability')return json({available:true,total:40000});
  if(p==='/api/v1/hotel-bookings/HB-TEST/interests')return json({vehicle:null,wisata:[]});
+ if(p==='/api/v1/hotel-bookings/HB-TEST/wisata-checkout'&&req.method==='GET')return json({bookingAvailable:ticketReady,checkout:ticketCheckout});
  if(p==='/api/v1/hotel-bookings/HB-TEST'&&req.method==='GET')return json({bookingId:'HB-TEST',payment:{status:roomPaid?'paid':'unpaid',method:'transfer',paidAmount:roomPaid?550000:0}});
  if(req.method==='POST'){
   let raw='';for await(const chunk of req)raw+=chunk;
@@ -32,9 +33,14 @@ const server=createServer(async(req,res)=>{
    if(losePay){losePay=false;return json({code:'UNKNOWN',message:'Respons hilang'},503);}
    return json({bookingId:'HB-TEST',payment:{status:'paid',method:'transfer',paidAmount:550000}});
   }
+  if(p==='/api/v1/hotel-bookings/HB-TEST/wisata-checkout'){
+   const input=JSON.parse(raw);assert.equal(input.consent,true);assert.equal(input.destinationId,'1');assert.equal(input.expectedTotalPrice,40000);
+   ticketCheckout={state:'PAID',selection:input,voucher:{code:'WT-TEST',destinationName:'Taman Sari',visitDate:input.visitDate,quantity:input.qty,totalPrice:40000}};
+   return json(ticketCheckout);
+  }
   if(p==='/api/v1/interop/rental/checkout'){
    if(lose){lose=false;return json({code:'HOLD_PENDING',message:'Status belum pasti'},503);}
-   return json({bookingId:'HB-TEST',status:'confirmed',paymentMethod:'transfer',totalPrice:550000,rentalInterop:{provider:'transport',state:'RESERVED',voucher:{bookingId:'RT-TEST',vehicleId:'BRIO',totalPrice:750000}}},201);
+   return json({bookingId:'HB-TEST',status:'confirmed',paymentMethod:'transfer',totalPrice:550000,rentalInterop:{provider:'transport',state:'RESERVED',voucher:{bookingId:'RT-TEST',vehicleId:'BRIO',totalPrice:750000,...(JSON.parse(raw).rental.payNow===true?{paymentState:'paid'}:{})}}},201);
   }
   if(p==='/api/v1/hotel-bookings')return json({bookingId:'HB-TEST',status:'confirmed',totalPrice:550000,paymentMethod:'transfer'},201);
  }
@@ -119,6 +125,32 @@ try{
  assert.equal(writes.length,beforeInvalidAddon+1);
  assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
  await p.close();
+ // Direct rental payment is explicit and remains inside the Hotel website.
+ rentalPayReady=true;p=await open();
+ await p.locator('#preBookingRental summary').click();
+ await p.selectOption('#preBookingRental [data-rental-kind]','mobil');
+ await p.selectOption('#preBookingRental [data-rental-model]','BRIO');
+ await p.locator('[name=rentalConsent]').check();
+ assert.equal(await p.locator('#rentalPayNowWrap').isVisible(),true);
+ await p.locator('[name=rentalPayNow]').check();
+ await p.click('#bookBtn');
+ await p.getByText('Pembayaran simulasi tercatat pada JogjaTrans.',{exact:false}).waitFor();
+ assert.equal(writes.at(-1).body.rental.payNow,true);
+ assert.equal(new URL(p.url()).origin,base);await p.close();
+ rentalPayReady=false;ticketReady=true;p=await open();
+ await p.selectOption('#addonDestination','1');
+ await p.click('#addonCheck');await p.click('#addonApply');
+ await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
+ await p.click('#paySelectedWisata');
+ await p.locator('#ticketDirectQuote').click();
+ await p.getByText('Total tiket:',{exact:false}).waitFor();
+ await p.locator('#ticketDirectForm [name=consent]').check();
+ await p.click('#ticketDirectSubmit');
+ await p.getByText('Pembayaran simulasi tiket tercatat pada Wisata Jogja.',{exact:true}).waitFor();
+ await p.getByText('Kode tiket: WT-TEST',{exact:true}).waitFor();
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings/HB-TEST/wisata-checkout');
+ assert.equal(new URL(p.url()).origin,base);await p.close();
+ console.log('PASS in-app partner payments with explicit consent and provider-confirmed voucher (mock providers).');
  ready=false;p=await open();await p.getByText('Reservasi rental langsung belum tersedia.',{exact:false}).waitFor();
  assert.equal(await p.locator('#preBookingRental').isHidden(),true);
  await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
