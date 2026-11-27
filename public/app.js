@@ -553,7 +553,7 @@ function mountRentalPicker(root,stay,initial=null,onChange=()=>{},getInteropMode
     if(!keep)selected=null;
     vehicles=[];model.disabled=true;loading=false;valid=true;
     if(!kind.value){model.innerHTML='<option value="">Tidak ada kendaraan dipilih</option>';display();return;}
-    loading=true;info.textContent='Memuat katalog JogjaTrans…';model.innerHTML='<option value="">Memuat kendaraan…</option>';
+    loading=true;display();info.textContent='Memuat katalog JogjaTrans…';model.innerHTML='<option value="">Memuat kendaraan…</option>';
     try{
       const q=new URLSearchParams({...stay,type:kind.value,withDriver:driver.value});
       const data=await api((getInteropMode()?'/interop/rental/offers?':'/integrations/rentals?')+q);
@@ -706,7 +706,15 @@ function openBooking(r) {
             <div id="addonCostSummary" class="booking-addon-summary"></div>
           </section>
           <p class="hint">Reservasi untuk proyek akademik. Tidak ada pemesanan resmi ke hotel atau transfer uang.</p>
-          <div class="form-error" id="bookErr"></div>
+          <section class="booking-addon-summary" id="rentalCheckoutSummary" aria-label="Pilihan rental" hidden>
+            <div><span>Rental kendaraan (opsional)</span><b data-rental-summary-name></b></div>
+            <small data-rental-summary-status></small>
+            <div class="booking-addon-actions">
+              <button type="button" class="btn btn-light btn-sm" id="editCheckoutRental">Lengkapi rental</button>
+              <button type="button" class="btn btn-light btn-sm" id="removeCheckoutRental">Hapus rental — pesan kamar saja</button>
+            </div>
+          </section>
+          <div class="form-error" id="bookErr" role="alert"></div>
           <button class="btn btn-primary btn-lg btn-block" type="submit" id="bookBtn">Pesan kamar</button>
         </form>
       </div>
@@ -715,10 +723,39 @@ function openBooking(r) {
   const form = $('#bookForm');
   const rentalRoot=form.querySelector('#preBookingRental'),consentWrap=rentalRoot.querySelector('[data-rental-consent-wrap]'),consent=form.elements.rentalConsent;
   let interopMode=false;
-  const rentalPicker=mountRentalPicker(rentalRoot,{checkIn:state.checkIn,checkOut:state.checkOut},null,v=>{
+  const rentalSummary=form.querySelector('#rentalCheckoutSummary'),phone=form.elements.guestPhone;
+  const validRentalPhone=()=>/^[-+ 0-9]{9,20}$/.test(phone.value.trim())&&phone.value.replace(/\D/g,'').length>=9;
+  const rentalError=()=>form.querySelector('#bookErr');
+  const clearRentalError=()=>{if(rentalError().dataset.rentalValidation==='true'){rentalError().textContent='';delete rentalError().dataset.rentalValidation;}};
+  function syncRentalSummary(v){
     consentWrap.hidden=!(interopMode&&v);
-    if(!v)consent.checked=false;
+    const hasKind=!!rentalRoot.querySelector('[data-rental-kind]').value;
+    rentalSummary.hidden=!v&&!hasKind;
+    if(!v){
+      consent.checked=false;clearRentalError();
+      rentalSummary.querySelector('[data-rental-summary-name]').textContent='Belum memilih model';
+      rentalSummary.querySelector('[data-rental-summary-status]').textContent='Pilih model kendaraan atau hapus rental untuk langsung memesan kamar.';
+      return;
+    }
+    rentalSummary.querySelector('[data-rental-summary-name]').textContent=v.name;
+    rentalSummary.querySelector('[data-rental-summary-status]').textContent=interopMode
+      ? (consent.checked&&validRentalPhone()?'Kontak dan persetujuan lengkap. Rental dipesan terpisah dari tagihan kamar.':'Rental dipilih. Lengkapi persetujuan dan nomor HP, atau hapus rental untuk memesan kamar saja.')
+      : 'Rental hanya masuk rencana; pemesanan dilanjutkan di JogjaTrans.';
+    if(consent.checked&&validRentalPhone())clearRentalError();
+  }
+  const rentalPicker=mountRentalPicker(rentalRoot,{checkIn:state.checkIn,checkOut:state.checkOut},null,v=>{
+    syncRentalSummary(v);
   },()=>interopMode);
+  function openRental(){rentalRoot.open=true;}
+  form.querySelector('#editCheckoutRental').addEventListener('click',()=>{
+    openRental();
+    (interopMode&&!consent.checked?consent:interopMode&&!validRentalPhone()?phone:rentalRoot.querySelector('[data-rental-kind]')).focus();
+  });
+  form.querySelector('#removeCheckoutRental').addEventListener('click',()=>{
+    rentalPicker.clear();clearRentalError();form.querySelector('#bookBtn').focus();
+  });
+  consent.addEventListener('change',()=>syncRentalSummary(rentalPicker.get()));
+  phone.addEventListener('input',()=>syncRentalSummary(rentalPicker.get()));
   api('/interop/rental/capabilities').then(cap=>{
     if(!form.isConnected)return;
     interopMode=cap.enabled===true&&cap.bookingAvailable===true;
@@ -761,6 +798,7 @@ function openBooking(r) {
     addonState.quote = null;
     addonState.chosen = null;
     addonApply.hidden = true;
+    addonCheck.disabled = addonState.destinations.length===0;
     addonFeedback.textContent = 'Cek harga dan kuota sebelum menambahkan wisata.';
     renderAddonSummary();
   }
@@ -834,12 +872,23 @@ function openBooking(r) {
     if(!frozen){
       const name=form.guestName.value.trim();
       if(!name){errBox.textContent='Nama tamu wajib diisi.';form.guestName.focus();return;}
-      if(!form.reportValidity())return;
-      if(!rentalPicker.ready()){errBox.textContent='Tunggu penawaran kendaraan selesai dimuat, atau kosongkan pilihan.';return;}
+      // Only validate the room's own fields; unfinished optional wisata inputs must not block the room.
+      for(const field of [form.elements.guestName,form.elements.guestEmail,form.elements.guestPhone,form.elements.guests,form.elements.paymentMethod])if(!field.reportValidity())return;
+      if(!rentalPicker.ready()){
+        errBox.dataset.rentalValidation='true';
+        errBox.textContent='Tunggu penawaran kendaraan selesai dimuat, atau pilih Hapus rental — pesan kamar saja.';
+        openRental();return;
+      }
       const stay={checkIn:state.checkIn,checkOut:state.checkOut},selectedAddon=addonState.chosen?{...addonState.chosen}:null,selectedVehicle=rentalPicker.get();
       const hotel={hotelId:r.hotelId,roomId:r.roomId,guestName:name,guestEmail:form.guestEmail.value.trim(),guestPhone:form.guestPhone.value,guests:+form.guests.value,checkIn:stay.checkIn,checkOut:stay.checkOut,paymentMethod:form.paymentMethod.value,lookupMode:'email'};
       const direct=interopMode&&!!selectedVehicle;
-      if(direct&&(!consent.checked||!/^[-+ 0-9]{9,20}$/.test(hotel.guestPhone.trim()))){errBox.textContent='Setujui pengiriman kontak dan masukkan nomor telepon untuk reservasi rental.';return;}
+      if(direct&&(!consent.checked||!validRentalPhone())){
+        errBox.dataset.rentalValidation='true';
+        errBox.textContent='Setujui pengiriman kontak dan masukkan nomor telepon untuk reservasi rental, atau pilih Hapus rental — pesan kamar saja.';
+        syncRentalSummary(selectedVehicle);openRental();
+        (!consent.checked?consent:phone).focus();
+        return;
+      }
       const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true}}:hotel);
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
       frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey};

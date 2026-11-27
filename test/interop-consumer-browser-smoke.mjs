@@ -17,7 +17,8 @@ const server=createServer(async(req,res)=>{
  if(p==='/api/v1/rooms')return json([room]);
  if(p==='/api/v1/interop/rental/capabilities')return json({enabled:true,bookingAvailable:ready});
  if(p==='/api/v1/interop/rental/offers')return json({vehicles:[{id:'BRIO',offerId:'OFFER-TEST',name:'Honda Brio',type:'mobil',withDriver:false,startDate:d1,endDate:d2,totalPrice:750000}]});
- if(p==='/api/v1/hotels/H-TEST/recommendations')return json({destinations:[]});
+ if(p==='/api/v1/hotels/H-TEST/recommendations')return json({destinations:[{wisataId:1,name:'Taman Sari (Istana Air)',city:'Yogyakarta'}]});
+ if(p==='/api/v1/wisata/destinations/1/availability')return json({available:true,total:40000});
  if(p==='/api/v1/hotel-bookings/HB-TEST/interests')return json({vehicle:null,wisata:[]});
  if(req.method==='POST'){
   let raw='';for await(const chunk of req)raw+=chunk;
@@ -62,6 +63,52 @@ try{
  assert.equal(writes[0].body.rental.consent,true);
  assert.equal(await p.locator('[data-trans-open]').count(),0);
  assert.match(await p.locator('.booking-added-plan').innerText(),/RT-TEST/);
+ await p.close();
+ // Reported regression: wisata added, rental selected but collapsed, no consent/phone.
+ p=await open();
+ await p.locator('#preBookingRental summary').click();
+ await p.selectOption('#preBookingRental [data-rental-kind]','mobil');
+ await p.selectOption('#preBookingRental [data-rental-model]','BRIO');
+ await p.locator('#preBookingRental summary').click();
+ await p.fill('#bookForm [name=guestPhone]','');
+ await p.selectOption('#addonDestination','1');
+ await p.click('#addonCheck');await p.click('#addonApply');
+ assert.equal(await p.locator('#rentalCheckoutSummary').isVisible(),true);
+ const before=writes.length;
+ await p.click('#bookBtn');
+ await p.getByText('Setujui pengiriman kontak',{exact:false}).waitFor();
+ assert.equal(await p.locator('#preBookingRental').evaluate(x=>x.open),true);
+ assert.equal(writes.length,before);
+ await p.click('#removeCheckoutRental');
+ assert.equal(await p.locator('#rentalCheckoutSummary').isHidden(),true);
+ assert.equal(await p.locator('#bookErr').innerText(),'');
+ await p.click('#bookBtn');
+ await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
+ assert.equal(writes.length,before+1);
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
+ assert.equal(Object.hasOwn(writes.at(-1).body,'rental'),false);
+ await p.getByText('Rencana wisata (belum dipesan)',{exact:true}).waitFor();
+ await p.close();
+ // Wisata-only checkout never requires rental consent or phone.
+ p=await open();
+ await p.fill('#bookForm [name=guestPhone]','');
+ await p.selectOption('#addonDestination','1');
+ await p.click('#addonCheck');await p.click('#addonApply');
+ assert.equal(await p.locator('#addonApply').isHidden(),true);
+ assert.equal(await p.locator('#rentalCheckoutSummary').isHidden(),true);
+ const beforeWisata=writes.length;
+ await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
+ assert.equal(writes.length,beforeWisata+1);assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
+ await p.getByText('Rencana wisata (belum dipesan)',{exact:true}).waitFor();
+ await p.close();
+ // An unfinished optional wisata input must not prevent a room-only booking.
+ p=await open();
+ await p.fill('#bookForm [name=guestPhone]','');
+ await p.fill('#addonQty','99');
+ const beforeInvalidAddon=writes.length;
+ await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
+ assert.equal(writes.length,beforeInvalidAddon+1);
+ assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
  await p.close();
  ready=false;p=await open();await p.getByText('Reservasi rental langsung belum tersedia.',{exact:false}).waitFor();
  assert.equal(await p.locator('#preBookingRental').isHidden(),true);
