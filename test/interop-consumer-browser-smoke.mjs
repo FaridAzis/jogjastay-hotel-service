@@ -72,6 +72,9 @@ try{
  assert.equal(writes[0].body.rental.consent,true);
  assert.equal(await p.locator('[data-trans-open]').count(),0);
  assert.match(await p.locator('.booking-added-plan').innerText(),/RT-TEST/);
+ assert.equal(await p.locator('#payRoomNow').isVisible(),true);
+ assert.equal(await p.locator('.checkout-progress [aria-current=step]').innerText(),'2. Pembayaran');
+ assert.equal(await p.locator('#payRoomNow').evaluate(el=>!!(el.compareDocumentPosition(document.querySelector('.partner-interests'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
  await p.close();
  // Reported regression: wisata added, rental selected but collapsed, no consent/phone.
  p=await open();
@@ -83,6 +86,8 @@ try{
  await p.selectOption('#addonDestination','1');
  await p.click('#addonCheck');await p.click('#addonApply');
  assert.equal(await p.locator('#rentalCheckoutSummary').isVisible(),true);
+ assert.match(await p.locator('#checkoutCost').innerText(),/Rp1\.340\.000/);
+ assert.match(await p.locator('.checkout-cost-due').innerText(),/Rp550\.000/);
  const before=writes.length;
  await p.click('#bookBtn');
  await p.getByText('Setujui pengiriman kontak',{exact:false}).waitFor();
@@ -90,6 +95,7 @@ try{
  assert.equal(writes.length,before);
  await p.click('#removeCheckoutRental');
  assert.equal(await p.locator('#rentalCheckoutSummary').isHidden(),true);
+ assert.match(await p.locator('#checkoutCost').innerText(),/Rp590\.000/);
  assert.equal(await p.locator('#bookErr').innerText(),'');
  await p.click('#bookBtn');
  await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
@@ -118,6 +124,12 @@ try{
  await p.click('#bookBtn');await p.getByText('Reservasi kamar tercatat',{exact:true}).waitFor();
  assert.equal(writes.length,beforeInvalidAddon+1);
  assert.equal(writes.at(-1).p,'/api/v1/hotel-bookings');
+ await p.close();
+ // Narrow viewport: all checkout controls and totals fit; no horizontal scroll.
+ p=await open();await p.setViewportSize({width:375,height:812});
+ assert.equal(await p.locator('#modalPanel').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+ assert.equal(await p.locator('#checkoutCost').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+ assert.match(await p.locator('#checkoutCost').innerText(),/Tagihan kamar/);
  await p.close();
  ready=false;p=await open();await p.getByText('Reservasi rental langsung belum tersedia.',{exact:false}).waitFor();
  assert.equal(await p.locator('#preBookingRental').isHidden(),true);
