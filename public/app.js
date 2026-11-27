@@ -953,7 +953,8 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
         <b>Rencana wisata (belum dipesan)</b>
         <p>${esc(selectedAddon.name)} · ${esc(selectedAddon.visitDate)} · ${selectedAddon.qty} tiket</p>
         <div><span>Perkiraan tiket</span><b>${rupiah(selectedAddon.total)}</b></div>
-        <small>Reservasi yang tercatat hanya kamar. Tiket wisata belum dipesan/dibayar dan bukan bagian tagihan.</small>
+        <small>Tiket wisata belum dipesan/dibayar dan bukan bagian tagihan kamar.</small>
+        <button type="button" class="btn btn-light btn-sm" id="paySelectedWisata">Pesan &amp; bayar tiket (simulasi)</button>
       </div>` : ''}
       ${rentalInteropMarkup(res.rentalInterop)}
       ${partnerPanelMarkup(!!res.rentalInterop)}
@@ -965,6 +966,7 @@ function showSuccess(res, r, name, selectedAddon = null, stay = {checkIn:state.c
   $('#copyCode').onclick = () => navigator.clipboard?.writeText(res.bookingId).then(() => toast('Kode booking disalin'));
   $('#goManage').onclick = () => { closeModal(); lookup(res.bookingId, email, true); };
   $('#payRoomNow').onclick = () => openRoomPayment({bookingId:res.bookingId,totalPrice:res.totalPrice,payment:{method:res.paymentMethod}},email);
+  const ticket=$('#paySelectedWisata');if(ticket)ticket.onclick=()=>openWisataCheckout({bookingId:res.bookingId,hotelId:r.hotelId,checkIn:stay.checkIn,checkOut:stay.checkOut},email,selectedAddon);
   mountPartnerInterests(panel.querySelector('.partner-interests'),stay,r.hotelId,res.bookingId,email,{vehicle:selectedVehicle,wisata:selectedAddon?[{id:String(selectedAddon.destinationId),name:selectedAddon.name,visitDate:selectedAddon.visitDate}]:[]},!!res.rentalInterop);
 }
 
@@ -1028,6 +1030,7 @@ function bookingCard(b) {
       : `<div><small>Perkiraan biaya</small><div class="amount">${rupiah(b.totalPrice)}</div><small>${esc(PAYMENT_METHOD_LABEL[b.payment.method] || "Metode belum dipilih")} · Belum dibayar</small></div>`;
   const actions = b.status === 'confirmed' ? `
       ${b.payment.status==='unpaid'?'<button class="btn btn-primary" id="actPayRoom">Bayar kamar (simulasi)</button>':''}
+      <button class="btn btn-light" id="actPayWisata">Pesan &amp; bayar tiket wisata</button>
       ${c.allowed ? '<button class="btn btn-ghost" id="actCancel" style="color:var(--bad);border-color:var(--bad)">Batalkan booking</button>' : ''}` : '';
   return `
     <div class="bk">
@@ -1054,10 +1057,89 @@ function bookingCard(b) {
 
 function bindBookingActions(b,email) {
   const pay=$('#actPayRoom');if(pay)pay.onclick=()=>openRoomPayment(b,email);
+  const ticket=$('#actPayWisata');if(ticket)ticket.onclick=()=>openWisataCheckout(b,email);
   const cancel = $('#actCancel');
   if (cancel) cancel.onclick = () => openCancel(b,email);
   const root=$('#lookupResult .partner-interests');
   if(root)mountPartnerInterests(root,{checkIn:b.checkIn,checkOut:b.checkOut},b.hotelId,b.bookingId,email,null,!!b.rentalInterop);
+}
+
+async function openWisataCheckout(b,email,initial=null){
+  const path='/hotel-bookings/'+encodeURIComponent(b.bookingId)+'/wisata-checkout',headers=bookingHeaders(email);
+  openModal(`<div class="dialog"><h2>Pesan dan bayar tiket wisata</h2><p id="ticketCheckoutMessage" role="status">Memeriksa kesiapan provider Wisata Jogja…</p><div id="ticketCheckoutBody"></div><button class="btn btn-light btn-block" id="ticketCheckoutBack">Kembali ke reservasi</button></div>`,true);
+  const msg=$('#ticketCheckoutMessage'),body=$('#ticketCheckoutBody');
+  $('#ticketCheckoutBack').onclick=()=>{closeModal();lookup(b.bookingId,email,true);};
+  function renderState(checkout){
+    if(!checkout||!body.isConnected)return false;
+    const v=checkout.voucher;
+    if(checkout.state==='PAID'&&v){
+      msg.textContent='Pembayaran simulasi tiket tercatat pada Wisata Jogja.';
+      body.innerHTML='<div class="refund-box"><b>Kode tiket: '+esc(v.code)+'</b><p>'+esc(v.destinationName)+' · '+esc(v.visitDate)+' · '+esc(v.quantity)+' tiket</p><div class="big">'+rupiah(v.totalPrice)+'</div><small>Tidak ada uang yang berpindah. Reservasi kamar dan tiket tetap independen.</small></div>';
+      return true;
+    }
+    if(checkout.state==='FAILED'){msg.textContent='Pemesanan tiket tidak berhasil. Tidak ada pembayaran baru yang boleh diklaim. Hubungi staf untuk memeriksa sebelum membuat pesanan lain.';body.replaceChildren();return true;}
+    return false;
+  }
+  try{
+    const status=await api(path,{headers});
+    if(!body.isConnected||renderState(status.checkout))return;
+    if(!status.bookingAvailable){msg.textContent='Pemesanan dan pembayaran wisata langsung belum siap di provider. Reservasi kamar tidak terpengaruh. Tidak ada tiket atau pembayaran yang dibuat.';return;}
+    const saved=status.checkout?.selection;
+    const rec=saved?null:await api('/hotels/'+encodeURIComponent(b.hotelId)+'/recommendations');
+    if(!body.isConnected)return;
+    const items=Array.isArray(rec?.destinations)?rec.destinations:[];
+    const options=items.map(d=>'<option value="'+esc(d.wisataId)+'">'+esc(d.name)+'</option>').join('');
+    msg.textContent=saved?'Lanjutkan pemeriksaan pesanan yang sama.':'Pilih tiket dan cek harga dari Wisata Jogja. Pembayaran dilakukan di sini secara simulasi.';
+    body.innerHTML=`<form class="form" id="ticketDirectForm">
+      ${saved?`<p>Destinasi #${esc(saved.destinationId)} · ${esc(saved.visitDate)} · ${esc(saved.qty)} tiket</p>`:`<label class="field"><span>Destinasi</span><select name="destination" required><option value="">Pilih wisata</option>${options}</select></label>
+      <label class="field"><span>Tanggal kunjungan</span><input name="visit" type="date" required min="${esc(b.checkIn)}" max="${esc(addDays(b.checkOut,-1))}" value="${esc(initial?.visitDate||b.checkIn)}"></label>
+      <label class="field"><span>Jumlah tiket</span><input type="number" name="qty" min="1" max="20" required value="${esc(initial?.qty||1)}"></label><button class="btn btn-light" type="button" id="ticketDirectQuote">Cek harga &amp; kuota</button>`}
+      <div id="ticketDirectAmount"></div>
+      <label class="interest-check"><input type="checkbox" name="consent" required style="width:18px;height:18px;flex:none"><span>Saya setuju data kontak reservasi dikirim ke Wisata Jogja untuk reservasi tiket dan konfirmasi pembayaran simulasi.</span></label>
+      <div class="form-error" role="alert" id="ticketDirectError"></div>
+      <button type="submit" class="btn btn-primary" id="ticketDirectSubmit" disabled>Konfirmasi tiket &amp; pembayaran simulasi</button></form>`;
+    const form=$('#ticketDirectForm'),btn=$('#ticketDirectSubmit'),err=$('#ticketDirectError'),amount=$('#ticketDirectAmount');
+    let quote=saved||null,sequence=0,submitted=false;
+    const update=()=>{amount.textContent=quote?'Total tiket: '+rupiah(quote.expectedTotalPrice)+' (simulasi)':'Cek harga terlebih dahulu.';btn.disabled=!quote;};
+    if(!saved){
+      if(initial?.destinationId)form.elements.destination.value=String(initial.destinationId);
+      const check=$('#ticketDirectQuote');
+      for(const field of [form.elements.destination,form.elements.visit,form.elements.qty])field.addEventListener('input',()=>{sequence++;quote=null;check.disabled=false;update();});
+      check.onclick=async()=>{
+        if(!form.elements.destination.reportValidity()||!form.elements.visit.reportValidity()||!form.elements.qty.reportValidity())return;
+        const n=++sequence,destinationId=form.elements.destination.value,visitDate=form.elements.visit.value,qty=Number(form.elements.qty.value);
+        quote=null;update();check.disabled=true;err.textContent='';
+        try{
+          const q=await api('/wisata/destinations/'+encodeURIComponent(destinationId)+'/availability?'+new URLSearchParams({date:visitDate,qty:String(qty)}));
+          if(n!==sequence||!form.isConnected)return;
+          if(!q.available||!Number.isSafeInteger(q.total))throw Error('Kuota atau harga tidak tersedia.');
+          quote={destinationId,visitDate,qty,expectedTotalPrice:q.total};update();
+        }catch(e){if(n===sequence&&form.isConnected)err.textContent=e.message;}
+        finally{if(n===sequence&&form.isConnected)check.disabled=false;}
+      };
+    }
+    update();
+    form.onsubmit=async e=>{
+      e.preventDefault();if(!quote||btn.disabled||!form.elements.consent.checked)return;
+      btn.disabled=true;err.textContent='';const payload={...quote,consent:true};
+      // After any attempt, the selected destination/date/quantity must stay fixed until reconciled.
+      submitted=true;
+      for(const control of form.querySelectorAll('input:not([name=consent]),select,#ticketDirectQuote'))control.disabled=true;
+      try{
+        const out=await api(path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(payload)});
+        if(!form.isConnected||renderState(out))return;
+        err.textContent='Status tiket belum pasti. Periksa pesanan yang sama, jangan membuat pesanan baru.';
+      }catch(e){
+        if(!form.isConnected)return;
+        err.textContent=e.message;
+        if(e.code==='OFFER_CHANGED'&&!saved){
+          const current=await api(path,{headers}).catch(()=>null);
+          if(current&&!current.checkout){submitted=false;quote=null;for(const control of form.querySelectorAll('input:not([name=consent]),select,#ticketDirectQuote'))control.disabled=false;update();return;}
+        }
+      }
+      if(form.isConnected){btn.disabled=false;btn.textContent=submitted?'Periksa dan coba pesanan yang sama':'Konfirmasi tiket';}
+    };
+  }catch(e){if(msg.isConnected)msg.textContent=e.message;}
 }
 
 function openRoomPayment(b,email) {
