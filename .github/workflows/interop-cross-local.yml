@@ -1,5 +1,8 @@
 name: Contract 0.2 local cross-provider verification
 on:
+  workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     paths:
@@ -21,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: FaridAzis/jogjatrans-service
-          ref: 90d8dd16bd1e40a9a99829066b26c0e0d925c16b
+          ref: 2fc430a1a6915623f8981f5ca5e768202f4fa0e2
           path: transport
           persist-credentials: false
       - uses: actions/setup-node@v4
