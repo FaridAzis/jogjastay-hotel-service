@@ -1,6 +1,8 @@
 name: Verify JogjaStay live handoff (read-only)
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 permissions:
@@ -22,6 +24,25 @@ jobs:
         run: |
           node tools/check-crs-catalog-live.mjs
           node tools/check-partner-contract-live.mjs
+          npm run check:interop
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          const services = {
+            JogjaWisata: 'https://jogjawisata-service.vercel.app',
+            JogjaStay: 'https://jogjastay-hotel-service.jogjawisata.workers.dev',
+            JogjaTrans: 'https://jogjatrans-service.jogjawisata.workers.dev'
+          };
+          for (const [name, origin] of Object.entries(services)) {
+            const health = await fetch(origin + '/api/v1/health', {signal: AbortSignal.timeout(20000), redirect: 'error'});
+            assert.equal(health.status, 200, name + ' health');
+            await health.json();
+            for (const headers of [{}, {Authorization: 'Bearer invalid-readonly-ci-credential'}]) {
+              const r = await fetch(origin + '/api/v1/interop/capabilities', {headers, signal: AbortSignal.timeout(20000), redirect: 'error'});
+              assert.equal(r.status, 401, name + ' negative partner auth');
+            }
+            console.log('PASS ' + name + ' health and negative partner authentication (GET only)');
+          }
+          NODE
           node test/deep-link-live-smoke.mjs
           node test/outbound-links-live-smoke.mjs
       - uses: actions/upload-artifact@v4
