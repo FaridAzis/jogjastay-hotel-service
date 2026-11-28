@@ -48,7 +48,9 @@ jobs:
           if-no-files-found: ignore
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Automatic production releases are owned by the verified shared JogjaTrans runner.
+    # This standalone release remains an explicit manual fallback when credentials are configured.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     needs: verify
     runs-on: ubuntu-latest
     concurrency:
