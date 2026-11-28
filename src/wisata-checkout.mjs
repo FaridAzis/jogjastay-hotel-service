@@ -71,7 +71,7 @@ function match(d,row,x){
 export async function bookWisataSimulated(env,b,input){
  if(b.status!=='confirmed')fail(409,'BOOKING_NOT_ACTIVE','Reservasi kamar tidak aktif.');
  const x=selection(input,b),db=env.DB,api=client(env);
- const fp=await hash(JSON.stringify(x)),id=await hash('jogjastay-wisata-v1:'+b.id),ref='JSW-'+id.slice(0,48),owner=crypto.randomUUID(),payRef='PAY-'+id;
+ const fp=await hash(JSON.stringify(x)),id=await hash('jogjastay-wisata-v1:'+b.id),ref='JSW-'+id.slice(0,48),owner=crypto.randomUUID(),payRef='PAY-'+id.slice(0,60);
  let row=await load(db,b.id);
  if(!row){
   const cap=await api.capability();
