@@ -59,7 +59,7 @@ async function verifyLink(link,expected){
   const href=new URL(expected);
   for(const key of href.searchParams.keys())assert.ok(['destinationId','visitDate','region','startDate','endDate','vehicle','withDriver'].includes(key),'Unexpected URL field: '+key);
 }
-const wisataUrl='https://wisata-jogja-ten.vercel.app/?destinationId=101&visitDate='+d1+'&region=Sleman#/wisata/101';
+const wisataUrl='https://jogjawisata-service.vercel.app/?destinationId=101&visitDate='+d1+'&region=Sleman#/wisata/101';
 try{
   page=await open('?hotelId=H-TEST&checkIn='+d1+'&checkOut='+d2);
   await page.locator('[data-wisata-detail="0"]').click();
@@ -120,7 +120,7 @@ try{
   page=await open('?hotelId=H-TEST',{width:390,height:844});
   await page.evaluate(()=>{state.checkIn='2026-02-30'});
   await page.locator('[data-wisata-detail="0"]').click();
-  await verifyLink(page.locator('a[data-wisata-open]'),'https://wisata-jogja-ten.vercel.app/?destinationId=101#/wisata/101');
+  await verifyLink(page.locator('a[data-wisata-open]'),'https://jogjawisata-service.vercel.app/?destinationId=101#/wisata/101');
   await page.keyboard.press('Escape');
   for(const i of [1,2]){
     await page.locator('[data-wisata-detail="'+i+'"]').click();
