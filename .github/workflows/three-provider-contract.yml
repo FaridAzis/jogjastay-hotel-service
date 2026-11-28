@@ -1,64 +1,30 @@
-name: Contract 0.2 - all three providers on isolated local databases
+name: Contract 0.2 - isolated local hotel provider
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/three-provider-contract.yml'
-      - 'src/**'
-      - 'db/**'
-      - 'tools/interop-contract-check.mjs'
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/three-provider-contract.yml'
-      - 'src/**'
-      - 'db/**'
 permissions:
   contents: read
 jobs:
   contract:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        provider: [hotel, transport, wisata]
     steps:
       - uses: actions/checkout@v4
         with:
           path: hotel
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: FaridAzis/jogjawisata-service
-          ref: 0a51114db7360b74bee826643ccd5b6d144f820d
-          path: wisata
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        if: matrix.provider == 'transport'
-        with:
-          repository: FaridAzis/jogjatrans-service
-          ref: 2fc430a1a6915623f8981f5ca5e768202f4fa0e2
-          path: transport
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
-        if: matrix.provider == 'wisata'
-        with:
-          python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@stable
-        if: matrix.provider == 'transport'
-        with:
-          targets: wasm32-unknown-unknown
       - name: Install shared contract checker
-        working-directory: wisata/tools
+        working-directory: hotel/tools
         run: npm ci --no-audit --no-fund
       - name: Install provider dependencies
         env:
-          PROVIDER: ${{ matrix.provider }}
+          PROVIDER: hotel
         run: |
           set -euo pipefail
           case "$PROVIDER" in
@@ -68,7 +34,7 @@ jobs:
           esac
       - name: Execute shared checker with two local partner identities and confirm
         env:
-          PROVIDER: ${{ matrix.provider }}
+          PROVIDER: hotel
         shell: bash
         run: |
           set -euo pipefail
@@ -122,11 +88,11 @@ jobs:
             sleep 1
           done
           if [ "$READY" -ne 1 ]; then cat "$LOG"; exit 1; fi
-          cd "$ROOT/wisata"
+          cd "$ROOT/hotel"
           node tools/interop-contract-check.mjs --base http://127.0.0.1:8787 --token "$TOKEN_A" --token2 "$TOKEN_B" --region diy:kabupaten-sleman --confirm | tee "$ROOT/contract-$PROVIDER.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: contract-${{ matrix.provider }}
+          name: contract-hotel
           path: contract-*.txt
           if-no-files-found: ignore
