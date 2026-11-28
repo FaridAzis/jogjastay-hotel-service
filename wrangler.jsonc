@@ -19,7 +19,8 @@
   "vars": {
     "TRANSPORT_ORIGIN": "https://jogjatrans-service.jogjawisata.workers.dev",
     "WISATA_DESTINATIONS_PATH": "/api/v1/destinations",
-    "WISATA_API_BASE_URL": "https://wisata-jogja-ten.vercel.app"
+    "WISATA_API_BASE_URL": "https://jogjawisata-service.vercel.app",
+    "WISATA_INTEROP_ORIGIN": "https://jogjawisata-service.vercel.app"
   },
   "services": [
     {

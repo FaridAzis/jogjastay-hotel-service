@@ -4,7 +4,8 @@ const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
 const one=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
 const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
-const production='https://wisata-jogja-ten.vercel.app';
+const production='https://jogjawisata-service.vercel.app';
+const retiredProduction='https://wisata-jogja-ten.vercel.app';
 const idOk=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(s);
 const dayOk=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
 function origin(env){
@@ -13,7 +14,7 @@ function origin(env){
  const u=new URL(raw);
  if(u.pathname!=='/'||u.search||u.hash||u.username||u.password)fail(503,'WISATA_NOT_READY','Origin integrasi wisata tidak valid.');
  const stage=env.hotelHostname==='jogjastay-interop-02.jogjawisata.workers.dev';
- if(stage&&u.origin===production)fail(503,'WISATA_NOT_READY','Staging wisata harus terpisah dari produksi.');
+ if(stage&&[production,retiredProduction].includes(u.origin))fail(503,'WISATA_NOT_READY','Staging wisata harus terpisah dari produksi.');
  if(env.hotelHostname==='jogjastay-hotel-service.jogjawisata.workers.dev'&&u.origin!==production)fail(503,'WISATA_NOT_READY','Origin wisata produksi tidak cocok.');
  return u.origin;
 }

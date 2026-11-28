@@ -54,7 +54,7 @@ try{
   const w=page.locator('a[data-wisata-open]');
   await w.waitFor();
   const link=new URL(await w.getAttribute('href'));
-  assert.equal(link.hostname,'wisata-jogja-ten.vercel.app');
+  assert.equal(link.hostname,'jogjawisata-service.vercel.app');
   assert.equal(link.hash,'#/wisata/'+destination.wisataId);
   assert.equal(link.searchParams.get('visitDate'),d1);
   const [wisata]=await Promise.all([context.waitForEvent('page'),w.click()]);

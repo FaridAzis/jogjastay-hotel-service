@@ -12,7 +12,7 @@ const fmtDate = (iso) => { const [y, m, d] = iso.split('-'); return `${+d} ${MON
 const isoOffset = (days) => { const d = new Date(); d.setDate(d.getDate() + days); return d.toLocaleDateString('en-CA'); };
 // Public context only; never forward guest data or booking credentials.
 const PARTNER_APPS = {
-  wisata: 'https://wisata-jogja-ten.vercel.app',
+  wisata: 'https://jogjawisata-service.vercel.app',
   trans: location.hostname === 'jogjastay-interop-02.jogjawisata.workers.dev'
     ? 'https://jogjatrans-interop-02.jogjawisata.workers.dev'
     : 'https://jogjatrans-service.jogjawisata.workers.dev',
