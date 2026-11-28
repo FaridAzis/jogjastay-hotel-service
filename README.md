@@ -103,13 +103,13 @@ npm run dev
 
 Jalankan skema dan seed hanya ketika menyiapkan database lokal baru. Database produksi yang sudah ada tidak boleh di-reset atau diisi ulang.
 
-Deployment dapat dilakukan melalui workflow `hotel-deep-links.yml` pada branch `main` setelah secret `CLOUDFLARE_API_TOKEN` dan `CLOUDFLARE_ACCOUNT_ID` tersedia. Bila belum dikonfigurasi, gunakan Wrangler dengan akun Cloudflare pemilik Worker. Untuk pembaruan kode pada database yang sudah dimigrasikan:
+Deployment production otomatis dikelola oleh [shared release runner JogjaTrans](https://github.com/FaridAzis/jogjatrans-service/blob/main/.github/workflows/deploy-jogjastay.yml). Runner memeriksa commit `main` dan bukti CI, mempertahankan binding Cloudflare yang ada, menerapkan migrasi aditif 001–004, kemudian menguji API live. [Eksekusi production berhasil pada 28 November 2026](https://github.com/FaridAzis/jogjatrans-service/actions/runs/46145780289). Workflow `hotel-deep-links.yml` tetap menguji setiap push; deployment langsung di workflow ini hanya fallback manual jika kredensial Cloudflare dikonfigurasi. Jangan menjalankan deployment manual bersamaan dengan shared runner. Untuk pembaruan kode manual pada database yang sudah dimigrasikan:
 
 ```bash
 npx wrangler deploy --config wrangler.jsonc --keep-vars
 ```
 
-Migrasi 001 untuk tabel pilihan layanan tambahan sudah diterapkan di produksi. Langkah untuk lingkungan lama yang belum memiliki tabel tersebut tersedia dalam [panduan deployment](DEPLOY_INTEGRASI_VERCEL.md). Perubahan dokumentasi saja tidak memerlukan deployment. Jangan menyimpan kredensial dalam repository.
+Migrasi aditif 001–004 telah berhasil diterapkan oleh shared runner di produksi. Langkah untuk lingkungan lama yang belum memiliki tabel tersebut tersedia dalam [panduan deployment](DEPLOY_INTEGRASI_VERCEL.md). Perubahan dokumentasi saja tidak memerlukan deployment. Jangan menyimpan kredensial dalam repository.
 
 ## Validasi
 
