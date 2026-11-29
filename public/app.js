@@ -993,7 +993,7 @@ function openBooking(r) {
       }
       const body=JSON.stringify(direct?{hotel,rental:{offerId:selectedVehicle.offerId,expectedTotalPrice:selectedVehicle.totalPrice,consent:true}}:hotel);
       if(body!==lastBookingBody){lastBookingBody=body;bookingKey=crypto.randomUUID();}
-      frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey,payRental:rentalPaymentAvailable&&direct,payWisata:wisataPaymentAvailable&&!!selectedAddon,origin:originMode,originItems:originItems.map(i=>({...i}))};
+      frozen={body,direct,name,stay,selectedAddon,selectedVehicle,email:hotel.guestEmail,paymentMethod:hotel.paymentMethod,key:bookingKey,payRental:rentalPaymentAvailable&&direct,payWisata:wisataPaymentAvailable&&!!selectedAddon,origin:originMode,originItems:originItems.map(i=>({...i})),catalogBaseline:catalogBaseline?{...catalogBaseline}:null};
     }
     btn.disabled=true;btn.textContent='Memproses…';errBox.textContent='';
     try{
@@ -1001,7 +1001,7 @@ function openBooking(r) {
       const res=await api(x.direct?'/interop/rental/checkout':'/hotel-bookings',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':x.key},body:x.body});
       if(!res.bookingId)throw Error('Status reservasi belum dapat dipastikan.');
       store.add(res.bookingId);
-      if(x.origin&&x.originItems.length)openOriginPayment({...res,paymentMethod:x.paymentMethod},x.email,x.originItems);
+      if(x.origin&&x.originItems.length)openOriginPayment({...res,paymentMethod:x.paymentMethod},x.email,x.originItems,x.catalogBaseline);
       else showSuccess({...res,paymentMethod:res.paymentMethod||x.paymentMethod},r,x.name,x.selectedAddon,x.stay,x.direct?null:x.selectedVehicle,x.email,{rental:x.payRental,wisata:x.payWisata,origin:x.origin});
       frozen=null;loadRooms();renderRecent();
     }catch(err){
@@ -1285,14 +1285,28 @@ async function openWisataCheckout(b,email,initial=null){
 }
 
 // One confirmation, independent provider results; do not claim atomic payment.
-function openOriginPayment(b,email,items){
+function openOriginPayment(b,email,items,catalogBaseline=null){
   const base='/hotel-bookings/'+encodeURIComponent(b.bookingId),headers=bookingHeaders(email);
   const total=b.totalPrice+items.reduce((n,i)=>n+i.expectedTotalPrice,0);
   openModal('<div class="dialog checkout-payment"><h2>Review dan bayar pesanan</h2><p>Kode kamar: '+esc(b.bookingId)+'</p><div class="checkout-cost"><div class="checkout-cost-line"><span>Kamar</span><b>'+rupiah(b.totalPrice)+'</b></div>'+items.map(i=>'<div class="checkout-cost-line"><span>'+esc(i.label)+'</span><b>'+rupiah(i.expectedTotalPrice)+'</b></div>').join('')+'<div class="checkout-cost-due"><span>Total simulasi</span><strong>'+rupiah(total)+'</strong></div></div><form id="originPayForm" class="form"><p>Semua hold harus berhasil sebelum pembayaran. Tidak ada uang nyata.</p><label class="interest-check"><input name="consent" type="checkbox" required><span>Saya menyetujui satu pembayaran simulasi dan pengiriman data kontak untuk layanan ini.</span></label><p class="form-error" id="originPayError" role="alert"></p><button id="originPayBtn" class="btn btn-primary btn-block" type="submit">Konfirmasi pembayaran</button><button id="originPayBack" class="btn btn-light btn-block" type="button">Kelola reservasi</button></form></div>',true);
   const form=$('#originPayForm'),btn=$('#originPayBtn'),err=$('#originPayError');
   $('#originPayBack').onclick=()=>{closeModal();lookup(b.bookingId,email,true);};
   const payload={method:b.paymentMethod,consent:true,addons:items.map(({label,...i})=>i)};
-  form.onsubmit=async e=>{e.preventDefault();if(btn.disabled||!form.elements.consent.checked)return;btn.disabled=true;err.textContent='';
+  let attempted=false,invalidated=false;
+  form.onsubmit=async e=>{e.preventDefault();if(btn.disabled||invalidated||!form.elements.consent.checked)return;btn.disabled=true;err.textContent='';
+    if(!attempted&&catalogBaseline){
+      try{
+        const latest=await api('/interop/origin/catalog-revisions');
+        if(!form.isConnected)return;
+        if(latest.enabled===true&&items.some(i=>latest.revisions?.[i.provider]!==catalogBaseline[i.provider])){
+          invalidated=true;form.elements.consent.checked=false;form.elements.consent.disabled=true;
+          err.textContent='Katalog layanan berubah. Pembayaran belum dilakukan. Kelola reservasi untuk meninjau ulang pilihan.';
+          return;
+        }
+      }catch{/* Provider holds still validate authoritative price and stock. */}
+    }
+    if(!form.isConnected)return;
+    attempted=true;
     try{const result=await api(base+'/origin-checkout',{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(payload)});if(form.isConnected)showOriginReceipt(b.bookingId,email,result);}
     catch(e){try{const result=await api(base+'/origin-checkout',{headers});if(result.order){if(form.isConnected)showOriginReceipt(b.bookingId,email,result);return;}}catch{}if(form.isConnected){err.textContent=e.message+' Periksa status pesanan yang sama sebelum membayar lagi.';btn.disabled=false;}}
   };

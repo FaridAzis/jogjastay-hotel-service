@@ -7,7 +7,7 @@ const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,re
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),d1=day(10),d2=day(12);
 const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
 const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
-let originMode=false,originResult=null;
+let originMode=false,originResult=null,catalogRevision=0;
 let writes=[],ready=true,lose=true,roomPaid=false,losePay=true,rentalPayReady=false,ticketReady=false,ticketCheckout=null,latestRental=null;
 const server=createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost'),p=u.pathname;
@@ -17,6 +17,7 @@ const server=createServer(async(req,res)=>{
  if(p==='/api/v1/hotels')return json([hotel]);
  if(p==='/api/v1/rooms')return json([room]);
  if(p==='/api/v1/interop/wisata/capabilities')return json({bookingAvailable:ticketReady,...(originMode?{originCheckout:true}:{})});
+ if(p==='/api/v1/interop/origin/catalog-revisions')return json({enabled:originMode,revisions:{transport:0,wisata:catalogRevision}});
  if(p==='/api/v1/interop/origin/wisata-offer'){const date=u.searchParams.get('date'),qty=Number(u.searchParams.get('qty'));return json({offer:{provider:'wisata',offerId:'ticket-'+date,resourceId:'1',startDate:date,endDate:date,quantity:qty,expectedTotalPrice:40000}});}
  if(p==='/api/v1/hotel-bookings/HB-TEST/origin-checkout'&&req.method==='GET')return json(originResult||{status:'NONE',order:null,addons:[]});
  if(p==='/api/v1/interop/rental/capabilities')return json({enabled:true,bookingAvailable:ready,...(rentalPayReady?{paymentAvailable:true}:{})});
@@ -231,4 +232,13 @@ try{
  assert.equal(writes.length,2);assert.equal(writes[1].p,'/api/v1/hotel-bookings/HB-TEST/origin-checkout');
  assert.match(await p.locator('#modalPanel').innerText(),/PAY-ORIGIN-QA/);assert.match(await p.locator('#modalPanel').innerText(),/V-QA-2/);await p.close();
  console.log('PASS Hotel origin multi-add-on UI uses one origin payment mutation and displays verified vouchers (mock responses).');
+ originResult=null;writes=[];catalogRevision=0;p=await open();
+ await p.locator('#originSelection').waitFor({state:'visible'});
+ await p.selectOption('#addonDestination','1');await p.fill('#addonVisitDate',d1);await p.click('#addonCheck');await p.click('#addonApply');
+ await p.check('#originConsent');await p.click('#bookBtn');await p.locator('#originPayForm').waitFor();
+ assert.equal(writes.length,1);catalogRevision=1;
+ await p.check('#originPayForm [name=consent]');await p.click('#originPayBtn');
+ await p.getByText('Katalog layanan berubah. Pembayaran belum dilakukan. Kelola reservasi untuk meninjau ulang pilihan.',{exact:true}).waitFor();
+ assert.equal(await p.locator('#originPayBtn').isDisabled(),true);assert.equal(writes.length,1);await p.close();
+ console.log('PASS Hotel payment review invalidates stale catalogue before the first payment mutation.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
