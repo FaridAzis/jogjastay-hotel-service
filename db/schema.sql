@@ -193,3 +193,103 @@ CREATE TABLE IF NOT EXISTS booking_wisata_checkout (
  lease_owner TEXT,
  lease_until INTEGER NOT NULL DEFAULT 0
 );
+
+-- Transactional booking notifications; no guest data or access credential is copied.
+CREATE TABLE IF NOT EXISTS booking_event_outbox (
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+ event_type TEXT NOT NULL, resource_id TEXT NOT NULL, visit_date TEXT NOT NULL,
+ end_date TEXT NOT NULL, quantity INTEGER NOT NULL, status TEXT NOT NULL,
+ previous_date TEXT, previous_status TEXT, payment_state TEXT NOT NULL, occurred_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS booking_event_insert_v1 AFTER INSERT ON bookings BEGIN
+ INSERT INTO booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,payment_state,occurred_at)
+ VALUES('booking.created',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,NEW.status,NEW.payment_status,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS booking_event_update_v1 AFTER UPDATE ON bookings
+WHEN OLD.status IS NOT NEW.status OR OLD.check_in_date IS NOT NEW.check_in_date OR OLD.check_out_date IS NOT NEW.check_out_date
+ OR OLD.room_id IS NOT NEW.room_id OR OLD.payment_status IS NOT NEW.payment_status
+BEGIN
+ INSERT INTO booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_date,previous_status,payment_state,occurred_at)
+ VALUES('booking.changed',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,NEW.status,OLD.check_in_date,OLD.status,NEW.payment_status,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+
+CREATE TABLE IF NOT EXISTS booking_event_inbox (
+ scope TEXT NOT NULL, provider TEXT NOT NULL, sequence INTEGER NOT NULL, payload TEXT NOT NULL,
+ received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(scope,provider,sequence)
+);
+
+-- Additive receipt for incoming partner simulated payment.
+CREATE TABLE IF NOT EXISTS lodging_simulated_payments (
+ hold_id TEXT PRIMARY KEY REFERENCES lodging_holds(id),
+ reference TEXT NOT NULL,
+ amount INTEGER NOT NULL CHECK(amount>=0),
+ confirm_key TEXT NOT NULL,
+ created_at TEXT NOT NULL
+);
+
+-- Origin basket journal; independent of incoming lodging holds and legacy add-ons.
+CREATE TABLE IF NOT EXISTS hotel_origin_orders (
+ booking_id TEXT PRIMARY KEY REFERENCES bookings(id), fingerprint TEXT NOT NULL,
+ state TEXT NOT NULL, payment_state TEXT NOT NULL DEFAULT 'unpaid', reference TEXT NOT NULL UNIQUE,
+ method TEXT NOT NULL, room_total INTEGER NOT NULL, total INTEGER NOT NULL,
+ owner TEXT, updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hotel_origin_items (
+ booking_id TEXT NOT NULL REFERENCES hotel_origin_orders(booking_id), item_id TEXT NOT NULL,
+ provider TEXT NOT NULL, offer_id TEXT NOT NULL, resource_id TEXT NOT NULL,
+ start_date TEXT NOT NULL, end_date TEXT NOT NULL, quantity INTEGER NOT NULL,
+ amount INTEGER NOT NULL, state TEXT NOT NULL, hold_id TEXT, expires_at TEXT,
+ voucher TEXT, error_code TEXT, PRIMARY KEY(booking_id,item_id)
+);
+
+
+-- Separate catalogue invalidation stream; booking feed cursors are unchanged.
+CREATE TABLE IF NOT EXISTS catalog_event_outbox (
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL,
+ resource_id TEXT NOT NULL, price_changed INTEGER NOT NULL,
+ capacity_changed INTEGER NOT NULL, occurred_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS catalog_room_insert_v1 AFTER INSERT ON rooms  BEGIN
+ INSERT INTO catalog_event_outbox(event_type,resource_id,price_changed,capacity_changed,occurred_at)
+ VALUES('catalog.created',NEW.id,1,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS catalog_room_update_v1 AFTER UPDATE ON rooms WHEN OLD.hotel_id IS NOT NEW.hotel_id OR OLD.room_type IS NOT NEW.room_type OR OLD.price_per_night IS NOT NEW.price_per_night OR OLD.capacity IS NOT NEW.capacity OR OLD.total_units IS NOT NEW.total_units OR OLD.description IS NOT NEW.description OR OLD.facilities IS NOT NEW.facilities OR OLD.image_url IS NOT NEW.image_url OR OLD.size_m2 IS NOT NEW.size_m2 OR OLD.bed_type IS NOT NEW.bed_type BEGIN
+ INSERT INTO catalog_event_outbox(event_type,resource_id,price_changed,capacity_changed,occurred_at)
+ VALUES('catalog.changed',NEW.id,(OLD.price_per_night IS NOT NEW.price_per_night),(OLD.capacity IS NOT NEW.capacity OR OLD.total_units IS NOT NEW.total_units),strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS catalog_room_delete_v1 AFTER DELETE ON rooms  BEGIN
+ INSERT INTO catalog_event_outbox(event_type,resource_id,price_changed,capacity_changed,occurred_at)
+ VALUES('catalog.deleted',OLD.id,1,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS catalog_hotel_update_v1 AFTER UPDATE ON hotels
+WHEN OLD.name IS NOT NEW.name OR OLD.address IS NOT NEW.address OR OLD.city IS NOT NEW.city OR OLD.rating IS NOT NEW.rating OR OLD.description IS NOT NEW.description OR OLD.image_url IS NOT NEW.image_url OR OLD.area IS NOT NEW.area
+BEGIN
+ INSERT INTO catalog_event_outbox(event_type,resource_id,price_changed,capacity_changed,occurred_at)
+ SELECT 'catalog.changed',id,0,0,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM rooms WHERE hotel_id=NEW.id;
+END;
+
+CREATE TABLE IF NOT EXISTS catalog_event_inbox (
+ scope TEXT NOT NULL, provider TEXT NOT NULL, sequence INTEGER NOT NULL,
+ payload TEXT NOT NULL, received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(scope,provider,sequence)
+);
+CREATE TRIGGER IF NOT EXISTS catalog_inbox_immutable_v1 BEFORE UPDATE OF payload ON catalog_event_inbox
+WHEN OLD.payload IS NOT NEW.payload BEGIN
+ SELECT RAISE(ABORT,'Conflicting catalogue replay');
+END;
+
+-- Local simulated refunds of verified unallocated, unfulfilled origin lines only.
+CREATE TABLE IF NOT EXISTS hotel_origin_refunds (
+ booking_id TEXT NOT NULL REFERENCES hotel_origin_orders(booking_id),
+ item_id TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>=0),
+ reference TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(booking_id,item_id),
+ FOREIGN KEY(booking_id,item_id) REFERENCES hotel_origin_items(booking_id,item_id)
+);
+CREATE TRIGGER IF NOT EXISTS hotel_origin_refund_guard_v1 BEFORE INSERT ON hotel_origin_refunds
+BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM hotel_origin_orders o JOIN hotel_origin_items i ON i.booking_id=o.booking_id
+ WHERE o.booking_id=NEW.booking_id AND i.item_id=NEW.item_id AND o.payment_state='paid' AND o.owner IS NOT NULL
+ AND o.state='REFUND_VERIFYING' AND i.state='CONFIRM_FAILED' AND i.hold_id IS NOT NULL AND i.amount=NEW.amount)
+ THEN RAISE(ABORT,'Refund prerequisites changed') END;
+END;

@@ -32,9 +32,10 @@ function fixture(t){
   }};
   const restart=()=>{db.close();db=new DatabaseSync(filename);};
   t.after(()=>{db.close();rmSync(directory,{force:true,recursive:true});});
-  async function call(path,{method='GET',token=tokens[0],body,idem,raw,contentType='application/json'}={}){
+  async function call(path,{method='GET',token=tokens[0],body,idem,raw,contentType='application/json',bookingEmail}={}){
     const headers={};if(token)headers.Authorization='Bearer '+token;
     if(idem)headers['Idempotency-Key']=idem;
+    if(bookingEmail)headers['X-Booking-Email']=encodeURIComponent(bookingEmail);
     if(body||raw!==undefined)headers['Content-Type']=contentType;
     const res=await worker.fetch(new Request('https://local.example/api/v1'+path,{method,headers,...(raw!==undefined?{body:raw}:body?{body:JSON.stringify(body)}:{})}),env,{waitUntil(){}});
     return {status:res.status,data:await res.json()};
@@ -149,4 +150,155 @@ test('contract shape: offers carry description and an absolute https imageUrl or
     assert.ok(o.imageUrl===null||/^https:\/\/\S+$/.test(o.imageUrl),String(o.imageUrl));
     assert.ok(Object.hasOwn(o,'regionId')&&typeof o.attributes==='object');
   }
+});
+
+test('paid lodging confirm is gated, exact, atomic and durable; replay cannot charge twice',async t=>{
+  const f=fixture(t),offer=(await f.list()).data.offers[0],h=(await f.hold(f.body(offer))).data;
+  const path='/interop/holds/'+h.holdId,idem=key(),pay={payment:{method:'simulated',reference:'PAY-'+key(),amount:h.totalPrice}};
+  assert.equal((await f.call('/interop/capabilities')).data.paymentSupported,false);
+  assert.equal((await f.call(path+'/confirm',{method:'POST',idem,body:pay})).status,503);
+  f.env.LODGING_SIMULATED_PAYMENT_ENABLED='true';
+  assert.equal((await f.call('/interop/capabilities')).data.paymentSupported,true);
+  assert.equal((await f.call(path+'/confirm',{method:'POST',idem,body:{payment:{...pay.payment,amount:h.totalPrice+1}}})).data.code,'INVALID_PAYMENT');
+  assert.equal((await f.call(path+'/confirm',{method:'POST',idem,body:pay,token:f.tokens[1]})).status,404);
+  assert.equal((await f.call(path)).data.reservationState,'awaiting_payment');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
+  const paid=await f.call(path+'/confirm',{method:'POST',idem,body:pay});
+  assert.equal(paid.status,200,JSON.stringify(paid.data));assert.equal(paid.data.paymentState,'paid');assert.deepEqual(paid.data.payment,pay.payment);
+  assert.equal(paid.data.reservationState,'reserved');assert.equal((await f.list()).data.offers.length,0);
+  f.restart();
+  assert.deepEqual((await f.call(path)).data,paid.data);
+  assert.deepEqual((await f.call(path+'/confirm',{method:'POST',idem,body:pay})).data,paid.data);
+  assert.equal((await f.call(path+'/confirm',{method:'POST',idem:key(),body:pay})).data.code,'IDEMPOTENCY_CONFLICT');
+  assert.equal((await f.call(path+'/confirm',{method:'POST',idem,body:{payment:{...pay.payment,reference:'PAY-'+key()}}})).data.code,'IDEMPOTENCY_CONFLICT');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM lodging_simulated_payments').get().n,1);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM bookings').get().n,1);
+  assert.equal(f.db.prepare('SELECT paid_amount FROM bookings').get().paid_amount,h.totalPrice);
+  assert.equal(f.db.prepare("SELECT COUNT(*) n FROM booking_event_outbox WHERE payment_state='paid'").get().n,1);
+  f.env.LODGING_SIMULATED_PAYMENT_ENABLED='false';
+  assert.deepEqual((await f.call(path)).data.payment,pay.payment);
+});
+test('paid lodging confirmation after an unpaid reservation reuses booking, expiry cannot charge',async t=>{
+  const f=fixture(t);f.env.LODGING_SIMULATED_PAYMENT_ENABLED='true';
+  const h=(await f.hold(f.body((await f.list()).data.offers[0]))).data,path='/interop/holds/'+h.holdId;
+  const old=await f.call(path+'/confirm',{method:'POST',idem:key()});
+  assert.equal(old.data.paymentState,'unpaid');assert.equal(old.data.payment,undefined);
+  const paid=await f.call(path+'/confirm',{method:'POST',idem:key(),body:{payment:{method:'simulated',reference:'PAY-'+key(),amount:h.totalPrice}}});
+  assert.equal(paid.status,200);assert.equal(paid.data.voucher.code,old.data.voucher.code);
+  const h2=(await f.hold(f.body((await f.list(25,27)).data.offers[0]))).data;
+  f.db.prepare('UPDATE lodging_holds SET expires_at=0 WHERE id=?').run(h2.holdId);
+  const rejected=await f.call('/interop/holds/'+h2.holdId+'/confirm',{method:'POST',idem:key(),body:{payment:{method:'simulated',reference:'PAY-'+key(),amount:h2.totalPrice}}});
+  assert.equal(rejected.data.code,'HOLD_EXPIRED');
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM lodging_simulated_payments').get().n,1);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM bookings').get().n,1);
+});
+test('payment migration additive and fail closed without receipt table',async t=>{
+  const f=fixture(t);f.env.LODGING_SIMULATED_PAYMENT_ENABLED='true';
+  f.db.exec('DROP TABLE lodging_simulated_payments');
+  assert.equal((await f.call('/interop/capabilities')).data.paymentSupported,false);
+  f.db.exec(sql('migrations/006_lodging_simulated_payments.sql'));
+  f.db.exec(sql('migrations/006_lodging_simulated_payments.sql'));
+  assert.equal((await f.call('/interop/capabilities')).data.paymentSupported,true);
+});
+
+function originFixture(t){
+  const f=fixture(t);let seq=0;const holds=new Map(),calls=[];
+  const dayA=day(20),dayB=day(21);
+  const picks=[{provider:'transport',offerId:'vehicle-a',resourceId:'V-1',startDate:dayA,endDate:dayB,quantity:1,expectedTotalPrice:300000},{provider:'wisata',offerId:'ticket-a',resourceId:'1',startDate:dayA,endDate:dayA,quantity:2,expectedTotalPrice:40000},{provider:'wisata',offerId:'ticket-b',resourceId:'2',startDate:dayB,endDate:dayB,quantity:1,expectedTotalPrice:50000}];
+  const controls={reject:null,lost:null,expire:null};
+  const adapter=peer=>({async fetch(req){
+    const p=new URL(req.url).pathname.split('/api/v1/interop/')[1];
+    const json=(v,s=200)=>Response.json(v,{status:s});
+    if(p==='capabilities')return json({contract:'0.2.0',provider:peer,holds:true,durableStorage:true,holdTtlMinutes:15,paymentSupported:true,paymentMode:'simulated',entityTypes:[peer==='transport'?'vehicle_rental':'tourist_attraction'],requiredCustomerFields:['name','phone','email'],maxQuantity:20});
+    if(p==='holds'){
+      const b=await req.json(),pick=picks.find(i=>i.offerId===b.offerId);calls.push('hold:'+b.offerId);
+      if(controls.reject===b.offerId)return json({code:'NOT_AVAILABLE'},409);
+      assert.ok(pick);assert.equal(b.quantity,pick.quantity);
+      const h={provider:peer,holdId:'H-'+(++seq),externalRef:b.externalRef,offerId:b.offerId,resourceId:pick.resourceId,startDate:pick.startDate,endDate:pick.endDate,quantity:pick.quantity,totalPrice:pick.expectedTotalPrice,currency:'IDR',simulation:true,expiresAt:new Date(Date.now()+900000).toISOString(),reservationState:'awaiting_payment',paymentState:'unpaid',withDriver:false};
+      holds.set(h.holdId,h);return json(h,201);
+    }
+    const [,id,action]=p.split('/'),h=holds.get(id);
+    if(!h||h.provider!==peer)return json({code:'NOT_FOUND'},404);
+    if(action==='release'){calls.push('release:'+h.offerId);h.reservationState='cancelled';return json(h);}
+    if(action==='confirm'){
+      calls.push('confirm:'+h.offerId);
+      const {payment}=await req.json();assert.equal(payment.amount,h.totalPrice);
+      if(controls.expire===h.offerId){h.reservationState='expired';return json({code:'HOLD_EXPIRED'},409);}
+      Object.assign(h,{reservationState:'reserved',paymentState:'paid',payment,voucher:{code:'V-'+id,bookingId:'V-'+id,vehicleId:h.resourceId,totalPrice:h.totalPrice}});
+      if(controls.lost===h.offerId)throw Error('lost response');
+      return json(h);
+    }
+    calls.push('get:'+h.offerId);return json(h);
+  }});
+  Object.assign(f.env,{HOTEL_ORIGIN_CHECKOUT_ENABLED:'true',TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_SIMULATED_PAYMENT_ENABLED:'true',
+    TRANSPORT_PARTNER_TOKEN:'fixture-transport-token-123456789',TRANSPORT_ORIGIN:'https://jogjatrans-service.jogjawisata.workers.dev',TRANSPORT_SERVICE:adapter('transport'),
+    WISATA_INTEROP_CHECKOUT_ENABLED:'true',WISATA_INTEROP_ORIGIN:'https://wisata.example.test',WISATA_PARTNER_TOKEN:'fixture-wisata-token-123456789',WISATA_SERVICE:adapter('wisata')});
+  return {...f,picks,holds,calls,controls,db:()=>f.db};
+}
+test('Hotel origin one payment for three distinct add-ons, restart, replay and payment bypass guard',async t=>{
+  const f=originFixture(t),db=f.db(),id='HB-ORIGIN-QA';
+  db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+  const {originCheckout,originStatus}=await import('../src/origin-checkout.mjs');
+  const booking=db.prepare('SELECT * FROM bookings WHERE id=?').get(id);
+  const input={consent:true,method:'qris',addons:f.picks};
+  f.controls.lost='ticket-b';
+  const result=await originCheckout(f.env,booking,input);
+  assert.equal(result.status,'CONFIRMED',JSON.stringify(result));assert.equal(result.order.totalPrice,890000);
+  assert.equal(result.order.allocatedTotal,890000);assert.equal(result.order.pendingAllocation,0);
+  assert.ok(result.addons.every(i=>i.voucher&&i.paymentState==='paid'));
+  assert.equal(new Set([...f.holds.values()].map(h=>h.payment.reference)).size,1);
+  assert.equal(db.prepare('SELECT paid_amount FROM bookings WHERE id=?').get(id).paid_amount,500000);
+  const before=f.calls.length;
+  f.restart();assert.deepEqual(await originStatus(f.env,id),result);
+  assert.deepEqual(await originCheckout(f.env,booking,{...input,addons:[...f.picks].reverse()}),result);
+  assert.equal(f.calls.length,before);
+  await assert.rejects(originCheckout(f.env,booking,{...input,addons:f.picks.slice(0,1)}),{code:'IDEMPOTENCY_CONFLICT'});
+});
+test('Hotel origin rejects selected unavailable service without room payment; release verified previous hold',async t=>{
+  const f=originFixture(t),db=f.db(),id='HB-ORIGIN-FAIL';
+  db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+  const {originCheckout}=await import('../src/origin-checkout.mjs');
+  f.controls.reject='ticket-a';
+  const r=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
+  assert.equal(r.status,'REVIEW_REQUIRED',JSON.stringify(r));assert.equal(r.order.paymentState,'unpaid');
+  assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
+  assert.deepEqual(f.calls,['hold:vehicle-a','hold:ticket-a','release:vehicle-a','get:vehicle-a']);
+});
+
+test('owner-only Hotel origin API blocks separate payment, cancellation and legacy checkout',async t=>{
+  const f=originFixture(t),email='origin-owner@example.test';
+  const room=await f.call('/hotel-bookings',{method:'POST',token:null,body:{hotelId:f.room.hotel_id,roomId:f.room.id,guestName:'Synthetic Owner',guestEmail:email,guestPhone:'0000000000',checkIn:day(20),checkOut:day(22),guests:1,lookupMode:'email'}});
+  assert.equal(room.status,201);
+  const path='/hotel-bookings/'+room.data.bookingId,auth={token:null,bookingEmail:email};
+  const payload={consent:true,method:'qris',addons:f.picks};
+  assert.equal((await f.call(path+'/origin-checkout',{method:'POST',token:null,body:payload})).status,403);
+  const r=await f.call(path+'/origin-checkout',{...auth,method:'POST',body:payload});
+  assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.status,'CONFIRMED');
+  assert.equal((await f.call(path+'/pay',{...auth,method:'POST',body:{method:'qris'}})).data.code,'BASKET_EXISTS');
+  assert.equal((await f.call(path,{...auth,method:'DELETE',body:{reason:'QA'}})).data.code,'BASKET_EXISTS');
+  assert.equal((await f.call(path+'/wisata-checkout',{...auth,method:'POST',body:{}})).data.code,'USE_ORIGIN_CHECKOUT');
+  assert.deepEqual((await f.call(path+'/origin-checkout',auth)).data,r.data);
+});
+
+test('Hotel unfulfilled refund requires fresh exact evidence and replays without another provider call',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-REFUND-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ const {originCheckout,refundOriginUnfulfilled,originStatus}=await import('../src/origin-checkout.mjs');
+ f.controls.expire='ticket-a';
+ const r=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
+ assert.equal(r.status,'PARTIAL');
+ const failed=r.addons.find(i=>i.provider==='wisata'),confirmed=r.addons.find(i=>i.provider==='transport');
+ assert.equal(failed.refundEligible,true);
+ await assert.rejects(refundOriginUnfulfilled(f.env,id,{consent:true,itemIds:[confirmed.itemId]}),{code:'REFUND_NOT_ELIGIBLE'});
+ const input={consent:true,itemIds:[failed.itemId]};
+ const h=[...f.holds.values()].find(h=>h.offerId==='ticket-a');h.totalPrice++;
+ await assert.rejects(refundOriginUnfulfilled(f.env,id,input),{code:'REFUND_NOT_ELIGIBLE'});
+ assert.equal((await originStatus(f.env,id)).order.refundedTotal,0);h.totalPrice--;
+ const before=f.calls.length,result=await refundOriginUnfulfilled(f.env,id,input);
+ assert.deepEqual(f.calls.slice(before),['get:ticket-a']);
+ assert.equal(result.order.refundedTotal,40000);assert.equal(result.order.pendingAllocation,0);
+ assert.equal(result.order.netPaid,800000);
+ const after=f.calls.length;
+ assert.deepEqual(await refundOriginUnfulfilled(f.env,id,input),result);assert.equal(f.calls.length,after);
+ f.restart();assert.deepEqual(await originStatus(f.env,id),result);
 });

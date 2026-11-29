@@ -1,0 +1,124 @@
+// Independent scoped, read-only event feed; not an inventory mutation endpoint.
+const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+async function authorized(req,env){
+ const token=(req.headers.get('Authorization')||'').match(/^Bearer (.{32,256})$/)?.[1];
+ if(!token)return false;
+ const keys=new Map();
+ for(const item of String(env.BOOKING_EVENT_FEED_KEYS||'').split(',')){
+  if(!item.trim())continue;
+  const [peer,...parts]=item.trim().split(':'),key=parts.join(':').trim();
+  if(!['transport','wisata'].includes(peer)||keys.has(peer)||key.length<32||key.length>256)return false;
+  keys.set(peer,key);
+ }
+ if(new Set(keys.values()).size!==keys.size)return false;
+ const digest=async s=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
+ const actual=await digest(token);
+ let match=0;
+ for(const key of keys.values()){const expected=await digest(key);let diff=0;for(let i=0;i<32;i++)diff|=expected[i]^actual[i];match|=Number(diff===0);}
+ return match===1;
+}
+export async function bookingEventFeed(req,env){
+ if(!await authorized(req,env))return json({code:'UNAUTHORIZED',message:'Booking event credential required'},401);
+ const q=new URL(req.url).searchParams,a=q.get('after')??'0',l=q.get('limit')??'50';
+ const after=Number(a),limit=Number(l);
+ if(!/^\d+$/.test(a)||!/^\d+$/.test(l)||!Number.isSafeInteger(after)||after<0||!Number.isInteger(limit)||limit<1||limit>100)
+  return json({code:'INVALID_CURSOR',message:'Invalid event cursor or page size'},400);
+ const rows=(await env.DB.prepare('SELECT * FROM booking_event_outbox WHERE sequence>? ORDER BY sequence LIMIT ?').bind(after,limit+1).all()).results;
+ const events=rows.slice(0,limit).map(r=>({eventId:'hotel:'+r.sequence,sequence:r.sequence,provider:'hotel',type:r.event_type,resourceId:r.resource_id,visitDate:r.visit_date,endDate:r.end_date,quantity:r.quantity,status:r.status,previousDate:r.previous_date,previousStatus:r.previous_status,paymentState:r.payment_state,occurredAt:r.occurred_at}));
+ return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
+}
+
+const ORIGINS={
+ staging:{transport:'https://jogjatrans-interop-02.jogjawisata.workers.dev',wisata:'https://jogjawisata-interop-staging.vercel.app'},
+ production:{transport:'https://jogjatrans-service.jogjawisata.workers.dev',wisata:'https://jogjawisata-service.vercel.app'}
+};
+const states=new Set(['recorded','contacted','confirmed','checked_in','checked_out','cancelled','unpaid','paid','refunded','pending','PENDING','PAID','CANCELLED','EXPIRED','REFUNDED','RESCHEDULE_PENDING','PENDING_RESCHEDULE','RESCHEDULED']);
+function cleanEvent(e,peer,after){
+ if(!e||!Number.isSafeInteger(e.sequence)||e.sequence<=after||e.provider!==peer||e.eventId!==peer+':'+e.sequence||!['booking.created','booking.changed'].includes(e.type))throw Error('Invalid event identity');
+ if(typeof e.resourceId!=='string'||!(/^[A-Za-z0-9_.:-]{1,128}$/).test(e.resourceId)||!Number.isInteger(e.quantity)||e.quantity<1||e.quantity>10000)throw Error('Invalid resource');
+ const clean={eventId:e.eventId,sequence:e.sequence,provider:peer,type:e.type,resourceId:e.resourceId,quantity:e.quantity};
+ for(const key of ['visitDate','endDate','previousDate']){
+  const value=e[key];if(value==null&&key!=='visitDate')continue;
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value))||new Date(value).toISOString().slice(0,10)!==value)throw Error('Invalid event date');
+  clean[key]=value;
+ }
+ for(const key of ['status','previousStatus','paymentState']){
+  const value=e[key];if(value==null&&key!=='status')continue;
+  if(!states.has(value))throw Error('Invalid event state');clean[key]=value;
+ }
+ if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt)))throw Error('Invalid event timestamp');
+ clean.occurredAt=e.occurredAt;return clean;
+}
+function cleanCatalogEvent(e,peer,after){
+ if(!e||!Number.isSafeInteger(e.sequence)||e.sequence<=after||e.provider!==peer||e.eventId!==peer+':catalog:'+e.sequence||!['catalog.created','catalog.changed','catalog.deleted'].includes(e.type))throw Error('Invalid catalogue identity');
+ if(typeof e.resourceId!=='string'||!(/^[A-Za-z0-9_.:-]{1,128}$/).test(e.resourceId)||typeof e.priceChanged!=='boolean'||typeof e.capacityChanged!=='boolean')throw Error('Invalid catalogue resource');
+ if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt))||new Date(e.occurredAt).toISOString()!==e.occurredAt)throw Error('Invalid timestamp');
+ return {eventId:e.eventId,sequence:e.sequence,provider:peer,type:e.type,resourceId:e.resourceId,priceChanged:e.priceChanged,capacityChanged:e.capacityChanged,occurredAt:e.occurredAt};
+}
+export async function syncPeerEvents(env,peer,fetcher=fetch){return syncStream(env,peer,fetcher,false);}
+export async function syncPeerCatalog(env,peer,fetcher=fetch){
+ if(env.CATALOG_EVENT_SYNC_ENABLED!=='true')return {status:'disabled'};
+ return syncStream(env,peer,fetcher,true);
+}
+async function syncStream(env,peer,fetcher,catalog){
+ const scope=env.BOOKING_EVENT_SCOPE,origin=ORIGINS[scope]?.[peer],token=env['BOOKING_EVENT_'+peer.toUpperCase()+'_TOKEN'];
+ if(!origin||typeof token!=='string'||token.length<32||token.length>256||/\s/.test(token))return {status:'disabled'};
+ const db=env.DB,table=catalog?'catalog_event_inbox':'booking_event_inbox',stream=catalog?'catalog-events':'booking-events';
+ const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM '+table+' WHERE scope=? AND provider=?').bind(scope,peer).first();
+ const after=result.cursor;
+ const response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});
+ if(response.status!==200)throw Error('Peer unavailable');
+ const reader=response.body?.getReader();if(!reader)throw Error('Empty event page');
+ const decoder=new TextDecoder();let raw='',size=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>128000)throw Error('Event page exceeds limit');raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
+ const page=JSON.parse(raw);
+ if(!Array.isArray(page.events)||page.events.length>50||typeof page.hasMore!=='boolean')throw Error('Invalid event page');
+ let cursor=after;const normalized=[];
+ for(const e of page.events){const event=(catalog?cleanCatalogEvent:cleanEvent)(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
+ if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))throw Error('Invalid next cursor');
+ const conflict=catalog?'DO UPDATE SET payload=excluded.payload':'DO NOTHING';
+ if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) '+conflict).bind(scope,peer,event.sequence,JSON.stringify(event))));
+ return {status:'ok',received:normalized.length,nextCursor:cursor,hasMore:page.hasMore};
+}
+export async function syncBookingEvents(env){
+ const peers={};
+ for(const peer of ['transport','wisata']){try{peers[peer]=await syncPeerEvents(env,peer);}catch{peers[peer]={status:'unavailable'};}}
+ return {peers};
+}
+export async function listBookingEvents(env){
+ const rows=(await env.DB.prepare('SELECT payload FROM booking_event_inbox WHERE scope=? ORDER BY received_at DESC,provider,sequence DESC LIMIT 100').bind(env.BOOKING_EVENT_SCOPE||'').all()).results;
+ return {events:rows.map(row=>JSON.parse(row.payload))};
+}
+
+export async function catalogEventFeed(req,env){
+ if(!await authorized(req,env))return json({code:'UNAUTHORIZED',message:'Booking event credential required'},401);
+ const q=new URL(req.url).searchParams,a=q.get('after')??'0',l=q.get('limit')??'50';
+ const after=Number(a),limit=Number(l);
+ if(!/^[0-9]{1,16}$/.test(a)||!/^[0-9]{1,3}$/.test(l)||!Number.isSafeInteger(after)||after<0||limit<1||limit>100)
+  return json({code:'INVALID_CURSOR',message:'Invalid event cursor or page size'},400);
+ const rows=(await env.DB.prepare('SELECT * FROM catalog_event_outbox WHERE sequence>? ORDER BY sequence LIMIT ?').bind(after,limit+1).all()).results;
+ const events=rows.slice(0,limit).map(r=>({eventId:'hotel:catalog:'+r.sequence,sequence:r.sequence,provider:'hotel',type:r.event_type,resourceId:r.resource_id,priceChanged:!!r.price_changed,capacityChanged:!!r.capacity_changed,occurredAt:r.occurred_at}));
+ return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
+}
+
+export async function syncCatalogEvents(env){
+ const peers={};
+ for(const peer of ['transport','wisata']){try{peers[peer]=await syncPeerCatalog(env,peer);}catch{peers[peer]={status:'unavailable'};}}
+ return {peers};
+}
+export async function listCatalogEvents(env){
+ const rows=(await env.DB.prepare('SELECT payload FROM catalog_event_inbox WHERE scope=? ORDER BY received_at DESC,provider,sequence DESC LIMIT 100').bind(env.BOOKING_EVENT_SCOPE||'').all()).results;
+ return {events:rows.map(row=>JSON.parse(row.payload))};
+}
+
+export async function catalogueRevisions(env){
+ const revisions={transport:0,wisata:0};
+ if(env.CATALOG_EVENT_SYNC_ENABLED!=='true')return {enabled:false,revisions};
+ const scope=env.BOOKING_EVENT_SCOPE;
+ if(!['staging','production'].includes(scope))return {enabled:false,revisions};
+ for(const peer of Object.keys(revisions)){
+  const row=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM catalog_event_inbox WHERE scope=? AND provider=?').bind(scope,peer).first();
+  revisions[peer]=row.cursor;
+ }
+ return {enabled:true,revisions};
+}
