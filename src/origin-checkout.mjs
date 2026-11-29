@@ -1,0 +1,149 @@
+// Origin-owned single simulated checkout on an existing unpaid website room.
+import {ApiError,METHODS} from './logic.mjs';
+import {transportInterop} from './interop.mjs';
+import {wisataInterop} from './wisata-checkout.mjs';
+const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
+const stmt=(db,sql,...a)=>db.prepare(sql).bind(...a);
+const one=(db,sql,...a)=>stmt(db,sql,...a).first();
+const all=async(db,sql,...a)=>(await stmt(db,sql,...a).all()).results;
+const run=(db,sql,...a)=>stmt(db,sql,...a).run();
+const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
+const validId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(x);
+const day=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite(Date.parse(x+'T00:00:00Z'))&&new Date(x+'T00:00:00Z').toISOString().slice(0,10)===x;
+const load=(db,id)=>one(db,'SELECT * FROM hotel_origin_orders WHERE booking_id=?',id);
+const lines=(db,id)=>all(db,'SELECT * FROM hotel_origin_items WHERE booking_id=? ORDER BY provider,item_id',id);
+const ready=env=>env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true';
+const rejected=e=>e instanceof ApiError&&[400,409,422].includes(e.status)&&['INVALID_OFFER','NOT_AVAILABLE','INVALID_CUSTOMER','INVALID_QUANTITY','CONSENT_REQUIRED','HOLD_EXPIRED','HOLD_RELEASED','INVALID_PAYMENT'].includes(e.code);
+const ref=item=>'JSB-'+item.item_id;
+const key=(action,item)=>action+'-'+item.item_id;
+const blocked= "NOT EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=bookings.id)";
+export {blocked as noOriginBasket};
+export async function hasOriginBasket(db,id){return !!await load(db,id);}
+async function api(env,peer){
+ if(peer==='transport'){
+  const c=transportInterop(env),cap=await c.getCapabilities();
+  if(cap.paymentSupported!==true||cap.paymentMode!=='simulated'||env.TRANSPORT_SIMULATED_PAYMENT_ENABLED!=='true')fail(503,'PROVIDER_NOT_READY','Pembayaran rental belum siap.');
+  return {hold:(x,k)=>c.createHold(x,k),confirm:(id,k,p)=>c.confirmHold(id,k,p),release:(id,k)=>c.releaseHold(id,k),get:id=>c.getHold(id)};
+ }
+ const c=wisataInterop(env);await c.capability();
+ return {hold:(x,k)=>c.request('holds',{method:'POST',body:x,key:k}),confirm:(id,k,p)=>c.request('holds/'+id+'/confirm',{method:'POST',key:k,body:{payment:p}}),release:(id,k)=>c.request('holds/'+id+'/release',{method:'POST',key:k}),get:id=>c.request('holds/'+id)};
+}
+function normalize(b,input){
+ if(input.consent!==true||!METHODS.includes(input.method)||!Array.isArray(input.addons)||input.addons.length<1||input.addons.length>6)fail(400,'INVALID_BASKET','Pilih 1–6 layanan, metode dan persetujuan simulasi.');
+ const seen=new Set();
+ const list=input.addons.map(x=>{
+  if(!x||!['transport','wisata'].includes(x.provider)||typeof x.offerId!=='string'||!x.offerId||x.offerId.length>400||!validId(x.resourceId)||!day(x.startDate)||!day(x.endDate)||x.startDate<b.check_in_date||x.endDate>=b.check_out_date||x.endDate<x.startDate||!Number.isSafeInteger(x.quantity)||x.quantity<1||x.quantity>(x.provider==='transport'?1:20)||x.provider==='wisata'&&x.startDate!==x.endDate||!Number.isSafeInteger(x.expectedTotalPrice)||x.expectedTotalPrice<0||x.expectedTotalPrice>1e9)fail(400,'INVALID_BASKET','Pilihan, tanggal, jumlah atau harga tidak valid.');
+  const k=x.provider+':'+x.offerId;if(seen.has(k))fail(400,'INVALID_BASKET','Penawaran duplikat.');seen.add(k);
+  return {provider:x.provider,offerId:x.offerId,resourceId:x.resourceId,startDate:x.startDate,endDate:x.endDate,quantity:x.quantity,expectedTotalPrice:x.expectedTotalPrice};
+ }).sort((a,b)=>(a.provider+':'+a.offerId).localeCompare(b.provider+':'+b.offerId));
+ return {method:input.method,addons:list};
+}
+function identity(d,i){
+ return d&&validId(d.holdId)&&(!i.hold_id||d.holdId===i.hold_id)&&d.provider===i.provider&&d.externalRef===ref(i)&&d.offerId===i.offer_id&&d.resourceId===i.resource_id;
+}
+function exact(d,i){return identity(d,i)&&d.totalPrice===i.amount&&d.startDate===i.start_date&&d.endDate===i.end_date&&(d.quantity??1)===i.quantity&&d.currency==='IDR'&&d.simulation===true;}
+function proof(d,i,r){return exact(d,i)&&d.reservationState==='reserved'&&d.paymentState==='paid'&&d.payment?.method==='simulated'&&d.payment.reference===r.reference&&d.payment.amount===i.amount&&validId(d.voucher?.code);}
+const safeVoucher=d=>Object.fromEntries(Object.entries(d.voucher).filter(([k,v])=>['code','bookingId','vehicleId','roomId','hotelId','destinationName','visitDate','startDate','endDate','quantity'].includes(k)&&(typeof v==='string'&&v.length<=200||Number.isSafeInteger(v))));
+export async function originStatus(env,id){
+ const r=await load(env.DB,id);if(!r)return {status:'NONE',order:null,addons:[]};
+ const items=(await lines(env.DB,id)).map(i=>({itemId:i.item_id,provider:i.provider,state:i.state,totalPrice:i.amount,voucher:i.state==='CONFIRMED'&&i.voucher?JSON.parse(i.voucher):null,paymentState:i.state==='CONFIRMED'?'paid':i.state==='CONFIRM_UNKNOWN'?'unknown':'unpaid',errorCode:i.error_code||null}));
+ const allocated=(r.payment_state==='paid'?r.room_total:0)+items.filter(i=>i.state==='CONFIRMED').reduce((n,i)=>n+i.totalPrice,0);
+ return {status:r.state,order:{id,simulation:true,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
+}
+async function change(db,id,i,owner,fields){
+ const a=Object.entries(fields);
+ const out=await db.batch([
+  stmt(db,'UPDATE hotel_origin_orders SET updated_ms=? WHERE booking_id=? AND owner=?',Date.now(),id,owner),
+  stmt(db,'UPDATE hotel_origin_items SET '+a.map(([k])=>k+'=?').join(',')+" WHERE booking_id=? AND item_id=? AND state<>'CONFIRMED' AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?)",...a.map(([,v])=>v),id,i.item_id,id,owner)
+ ]);
+ if(!out[0].meta.changes||!out[1].meta.changes)fail(409,'CLAIM_LOST','Checkout sedang diperiksa.');
+}
+async function finish(db,id,owner,state){
+ const r=await run(db,'UPDATE hotel_origin_orders SET state=?,owner=NULL,updated_ms=? WHERE booking_id=? AND owner=?',state,Date.now(),id,owner);
+ if(!r.meta.changes)fail(409,'CLAIM_LOST','Checkout sedang diperiksa.');
+}
+async function abort(db,id,owner,clients,held){
+ for(const i of held.reverse()){
+  await change(db,id,i,owner,{state:'RELEASE_PENDING'});
+  try{
+   const d=await clients[i.provider].release(i.hold_id,key('release',i));
+   if(!identity(d,i)||!['cancelled','expired'].includes(d.reservationState)||d.paymentState!=='unpaid')throw Error('unknown');
+   await change(db,id,i,owner,{state:'RELEASED'});
+  }catch(e){if(e.code==='CLAIM_LOST')throw e;await change(db,id,i,owner,{state:'RELEASE_UNKNOWN'});}
+ }
+ const uncertain=(await lines(db,id)).some(i=>['HOLD_IN_FLIGHT','HOLD_UNKNOWN','HELD','RELEASE_PENDING','RELEASE_UNKNOWN'].includes(i.state));
+ await finish(db,id,owner,uncertain?'UNKNOWN_BEFORE_PAYMENT':'REVIEW_REQUIRED');
+}
+export async function originCheckout(env,b,input){
+ const db=env.DB,id=b.id,x=normalize(b,input),fingerprint=await hash(JSON.stringify(x)),owner=crypto.randomUUID();
+ let r=await load(db,id);
+ if(r){if(r.fingerprint!==fingerprint)fail(409,'IDEMPOTENCY_CONFLICT','Keranjang berbeda; periksa pesanan awal.');return originStatus(env,id);}
+ if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
+ const clients={};for(const p of new Set(x.addons.map(i=>i.provider)))clients[p]=await api(env,p);
+ const reference='PAY-'+(await hash('hotel-origin:'+id)).slice(0,48);
+ const total=b.total_price+x.addons.reduce((n,i)=>n+i.expectedTotalPrice,0);
+ const prepared=await Promise.all(x.addons.map(async i=>({...i,item_id:(await hash(id+':'+i.provider+':'+i.offerId)).slice(0,40)})));
+ const batch=[stmt(db,`INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,reference,method,room_total,total,owner,updated_ms)
+ SELECT id,?,'PREPARING',?,?,?,?,?,? FROM bookings WHERE id=? AND source='website' AND status='confirmed' AND payment_status='unpaid' AND total_price=?
+ AND NOT EXISTS(SELECT 1 FROM booking_interop_groups WHERE hotel_booking_id=bookings.id)
+ AND NOT EXISTS(SELECT 1 FROM booking_wisata_checkout WHERE booking_id=bookings.id)
+ ON CONFLICT(booking_id) DO NOTHING`,fingerprint,reference,x.method,b.total_price,total,owner,Date.now(),id,b.total_price)];
+ for(const i of prepared)batch.push(stmt(db,`INSERT INTO hotel_origin_items(booking_id,item_id,provider,offer_id,resource_id,start_date,end_date,quantity,amount,state)
+ SELECT ?,?,?,?,?,?,?,?,?,'NOT_STARTED' WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?)`,id,i.item_id,i.provider,i.offerId,i.resourceId,i.startDate,i.endDate,i.quantity,i.expectedTotalPrice,id,owner));
+ const inserted=await db.batch(batch);
+ if(!inserted[0].meta.changes){r=await load(db,id);if(r&&r.fingerprint===fingerprint)return originStatus(env,id);fail(409,'BASKET_CONFLICT','Reservasi atau keranjang berubah.');}
+ const held=[];
+ for(const i of await lines(db,id)){
+  await change(db,id,i,owner,{state:'HOLD_IN_FLIGHT'});
+  try{
+   const d=await clients[i.provider].hold({offerId:i.offer_id,quantity:i.quantity,externalRef:ref(i),consent:true,customer:{name:b.guest_name,email:b.guest_email,phone:b.guest_phone}},key('hold',i));
+   if(!identity(d,i)||d.reservationState!=='awaiting_payment')throw Error('unknown hold');
+   i.hold_id=d.holdId;i.expires_at=typeof d.expiresAt==='string'?d.expiresAt:null;
+   await change(db,id,i,owner,{state:'HELD',hold_id:i.hold_id,expires_at:i.expires_at});held.push(i);
+   if(!exact(d,i)||d.paymentState!=='unpaid'||!(Date.parse(i.expires_at)>Date.now()+30000)){
+    await abort(db,id,owner,clients,held);return originStatus(env,id);
+   }
+  }catch(e){
+   if(e.code==='CLAIM_LOST')throw e;
+   await change(db,id,i,owner,{state:rejected(e)?'HOLD_FAILED':'HOLD_UNKNOWN',error_code:rejected(e)?e.code:'OUTCOME_UNKNOWN'});
+   await abort(db,id,owner,clients,held);return originStatus(env,id);
+  }
+ }
+ if(held.some(i=>!(Date.parse(i.expires_at)>Date.now()+30000))){await abort(db,id,owner,clients,held);return originStatus(env,id);}
+ // One atomic D1 batch records room payment and gross simulated basket payment.
+ const paidAt=new Date().toISOString();
+ const out=await db.batch([
+  stmt(db,`UPDATE bookings SET payment_status='paid',payment_method=?,paid_amount=total_price,paid_at=?
+   WHERE id=? AND status='confirmed' AND payment_status='unpaid' AND total_price=? AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=? AND payment_state='unpaid')
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_items WHERE booking_id=? AND (state<>'HELD' OR expires_at<=?))`,x.method,paidAt,id,b.total_price,id,owner,id,new Date(Date.now()+30000).toISOString()),
+  stmt(db,`UPDATE hotel_origin_orders SET state='PAID_CONFIRMING',payment_state='paid',updated_ms=? WHERE booking_id=? AND owner=? AND EXISTS(SELECT 1 FROM bookings WHERE id=? AND status='confirmed' AND payment_status='paid' AND paid_at=?)`,Date.now(),id,owner,id,paidAt)
+ ]);
+ if(!out[0].meta.changes||!out[1].meta.changes){if(out[0].meta.changes||out[1].meta.changes)fail(503,'PAYMENT_UNKNOWN','Pembayaran perlu diperiksa.');await abort(db,id,owner,clients,held);return originStatus(env,id);}
+ r=await load(db,id);
+ for(const i of held){
+  await change(db,id,i,owner,{state:'CONFIRM_PENDING'});
+  let d;
+  try{d=await clients[i.provider].confirm(i.hold_id,key('confirm',i),{method:'simulated',reference:r.reference,amount:i.amount});}catch{}
+  if(!proof(d,i,r)){try{d=await clients[i.provider].get(i.hold_id);}catch{}}
+  if(proof(d,i,r)){await change(db,id,i,owner,{state:'CONFIRMED',voucher:JSON.stringify(safeVoucher(d))});continue;}
+  const failed=identity(d,i)&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid';
+  await change(db,id,i,owner,{state:failed?'CONFIRM_FAILED':'CONFIRM_UNKNOWN',error_code:'OUTCOME_UNKNOWN'});
+  await finish(db,id,owner,failed?'PARTIAL':'UNKNOWN');return originStatus(env,id);
+ }
+ await finish(db,id,owner,'CONFIRMED');return originStatus(env,id);
+}
+export async function reconcileOrigin(env,id){
+ const db=env.DB,r=await load(db,id);if(!r||['CONFIRMED','REVIEW_REQUIRED'].includes(r.state)||r.owner&&Date.now()-r.updated_ms<=300000)return originStatus(env,id);
+ const owner=crypto.randomUUID(),c=await run(db,"UPDATE hotel_origin_orders SET owner=?,state='RECOVERING',updated_ms=? WHERE booking_id=? AND owner IS ? AND updated_ms=?",owner,Date.now(),id,r.owner,r.updated_ms);
+ if(!c.meta.changes)return originStatus(env,id);
+ for(const i of await lines(db,id)){
+  if(['CONFIRMED','HOLD_FAILED','RELEASED'].includes(i.state))continue;
+  if(!i.hold_id){await change(db,id,i,owner,{state:i.state==='NOT_STARTED'&&r.payment_state==='unpaid'?'HOLD_FAILED':'HOLD_UNKNOWN'});continue;}
+  let d;try{d=await (await api(env,i.provider)).get(i.hold_id);}catch{}
+  if(r.payment_state==='paid'&&proof(d,i,r))await change(db,id,i,owner,{state:'CONFIRMED',voucher:JSON.stringify(safeVoucher(d)),error_code:null});
+  else if(identity(d,i)&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid')await change(db,id,i,owner,{state:r.payment_state==='paid'?'CONFIRM_FAILED':'RELEASED'});
+  else await change(db,id,i,owner,{state:r.payment_state==='paid'?'CONFIRM_UNKNOWN':'HOLD_UNKNOWN'});
+ }
+ const items=await lines(db,id),state=r.payment_state==='paid'?(items.every(i=>i.state==='CONFIRMED')?'CONFIRMED':items.some(i=>i.state==='CONFIRM_FAILED')?'PARTIAL':'UNKNOWN'):(items.every(i=>['HOLD_FAILED','RELEASED'].includes(i.state))?'REVIEW_REQUIRED':'UNKNOWN_BEFORE_PAYMENT');
+ await finish(db,id,owner,state);return originStatus(env,id);
+}

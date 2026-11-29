@@ -18,7 +18,7 @@ function origin(env){
  if(env.hotelHostname==='jogjastay-hotel-service.jogjawisata.workers.dev'&&u.origin!==production)fail(503,'WISATA_NOT_READY','Origin wisata produksi tidak cocok.');
  return u.origin;
 }
-function client(env){
+export function wisataInterop(env){
  if(env.WISATA_INTEROP_CHECKOUT_ENABLED!=='true'||typeof env.WISATA_PARTNER_TOKEN!=='string'||env.WISATA_PARTNER_TOKEN.length<24)fail(503,'WISATA_NOT_READY','Pembayaran langsung wisata belum diaktifkan.');
  const base=origin(env);
  async function request(path,{method='GET',query,key,body}={}){
@@ -56,7 +56,7 @@ export async function wisataCheckoutStatus(env,bookingId){
  let row=null;
  try{row=await load(env.DB,bookingId);}catch{return {bookingAvailable:false,checkout:null};}
  let available=false;
- try{await client(env).capability();available=true;}catch{}
+ try{await wisataInterop(env).capability();available=true;}catch{}
  return {bookingAvailable:available,checkout:result(row)};
 }
 function selection(input,b){
@@ -70,7 +70,7 @@ function match(d,row,x){
 }
 export async function bookWisataSimulated(env,b,input){
  if(b.status!=='confirmed')fail(409,'BOOKING_NOT_ACTIVE','Reservasi kamar tidak aktif.');
- const x=selection(input,b),db=env.DB,api=client(env);
+ const x=selection(input,b),db=env.DB,api=wisataInterop(env);
  const fp=await hash(JSON.stringify(x)),id=await hash('jogjastay-wisata-v1:'+b.id),ref='JSW-'+id.slice(0,48),owner=crypto.randomUUID(),payRef='PAY-'+id.slice(0,60);
  let row=await load(db,b.id);
  if(!row){

@@ -1,5 +1,6 @@
 import {bookingEventFeed,syncBookingEvents,listBookingEvents} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
+import {originCheckout,originStatus,reconcileOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
@@ -135,16 +136,16 @@ async function createBooking(req,env,ctx,partner,body,sourceOverride){
   return json(result,201);
 }
 async function payBooking(env,ctx,id,body,actor){
-  const b=await getBooking(env.DB,id);if(!METHODS.includes(body.method))fail(400,'VALIDATION_ERROR','Metode pembayaran demo tidak dikenal');
+  const b=await getBooking(env.DB,id);if(await hasOriginBasket(env.DB,id))fail(409,'BASKET_EXISTS','Gunakan checkout gabungan.');if(!METHODS.includes(body.method))fail(400,'VALIDATION_ERROR','Metode pembayaran demo tidak dikenal');
   if(b.status==='cancelled')fail(409,'BOOKING_CANCELLED','Booking sudah dibatalkan');if(b.payment_status!=='unpaid')fail(409,'ALREADY_PAID','Booking sudah dibayar');
-  const result=await run(env.DB,"UPDATE bookings SET payment_status='paid',payment_method=?,paid_amount=total_price,paid_at=? WHERE id=? AND payment_status='unpaid' AND status<>'cancelled'",body.method,isoNow(),id);
+  const result=await run(env.DB,"UPDATE bookings SET payment_status='paid',payment_method=?,paid_amount=total_price,paid_at=? WHERE id=? AND payment_status='unpaid' AND status<>'cancelled' AND "+noOriginBasket,body.method,isoNow(),id);
   if(!result.meta?.changes)fail(409,'ALREADY_PAID','Status pembayaran sudah berubah');
   await audit(env,actor,'booking.pay',id,`SIMULASI ${body.method}`);const updated=toBooking(await getBooking(env.DB,id));await emitWebhook(env,ctx,'booking.paid',updated);return updated;
 }
 async function cancelBooking(env,ctx,id,reason,actor){
-  const b=await getBooking(env.DB,id),info=cancellation(b);if(!info.allowed)fail(409,'CANNOT_CANCEL',info.reason);
+  const b=await getBooking(env.DB,id),info=cancellation(b);if(await hasOriginBasket(env.DB,id))fail(409,'BASKET_EXISTS','Pembatalan keranjang perlu pemeriksaan.');if(!info.allowed)fail(409,'CANNOT_CANCEL',info.reason);
   const status=b.paid_amount?info.refundAmount===b.paid_amount?'refunded':info.refundAmount>0?'partially_refunded':'paid':b.payment_status;
-  const result=await run(env.DB,"UPDATE bookings SET status='cancelled',cancelled_at=?,cancel_reason=?,refund_amount=?,payment_status=? WHERE id=? AND status='confirmed'",isoNow(),t(reason,200),info.refundAmount,status,id);
+  const result=await run(env.DB,"UPDATE bookings SET status='cancelled',cancelled_at=?,cancel_reason=?,refund_amount=?,payment_status=? WHERE id=? AND status='confirmed' AND "+noOriginBasket,isoNow(),t(reason,200),info.refundAmount,status,id);
   if(!result.meta?.changes)fail(409,'CANNOT_CANCEL','Booking sudah berubah');
   const response={bookingId:id,status:'cancelled',refund:{percent:b.paid_amount?info.refundPercent:0,amount:info.refundAmount,paymentStatus:status}};
   await audit(env,actor,'booking.cancel',id,`Refund demo Rp${info.refundAmount}`);await emitWebhook(env,ctx,'booking.cancelled',response);return response;
@@ -283,6 +284,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   }
   if(method==='POST'&&path==='/interop/rental/checkout'){
     if(partner)fail(403,'FORBIDDEN','Checkout tambahan tersedia untuk pengguna website.');
+    if(env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true')fail(409,'USE_ORIGIN_CHECKOUT','Gunakan checkout gabungan dari reservasi kamar.');
     const b=await requireBody(req),h=b.hotel,r=b.rental;
     if(!h||typeof h!=='object'||Array.isArray(h)||!r||typeof r!=='object'||Array.isArray(r)||r.consent!==true)fail(400,'CONSENT_REQUIRED','Persetujuan pengiriman kontak wajib.');
     const hotel={hotelId:text(h.hotelId,'hotelId',true,40),roomId:text(h.roomId,'roomId',true,40),guestName:text(h.guestName,'guestName',true,100),guestEmail:text(h.guestEmail,'guestEmail',true,255),guestPhone:text(h.guestPhone,'guestPhone',true,20),guests:natural(h.guests,'guests',1,30),checkIn:h.checkIn,checkOut:h.checkOut,paymentMethod:h.paymentMethod??'',lookupMode:'email'};
@@ -343,16 +345,23 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
-  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout))?$/);
+  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout|origin-checkout|origin-reconcile))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
+    if(['origin-checkout','origin-reconcile'].includes(m[2])){
+      if(partner||b.source!=='website')fail(403,'BOOKING_ACCESS_DENIED','Hanya pemilik pesanan website.');
+      if(m[2]==='origin-checkout'&&method==='GET')return json(await originStatus(env,id));
+      if(m[2]==='origin-checkout'&&method==='POST')return json(await originCheckout(env,b,await requireBody(req)));
+      if(m[2]==='origin-reconcile'&&method==='POST')return json(await reconcileOrigin(env,id));
+    }
     if(m[2]==='rental-pay'){
+      if(env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true'||await hasOriginBasket(db,id))fail(409,'USE_ORIGIN_CHECKOUT','Gunakan checkout gabungan.');
       if(partner)fail(403,'BOOKING_ACCESS_DENIED','Pembayaran rental hanya untuk pemesan website.');
       if(method==='POST')return json(await payExistingRental(env,b,await requireBody(req)));
     }
     if(m[2]==='wisata-checkout'){
       if(partner)fail(403,'BOOKING_ACCESS_DENIED','Checkout wisata hanya untuk pemesan website.');
       if(method==='GET')return json(await wisataCheckoutStatus(env,id));
-      if(method==='POST')return json(await bookWisataSimulated(env,b,await requireBody(req)));
+      if(method==='POST'){if(env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true'||await hasOriginBasket(db,id))fail(409,'USE_ORIGIN_CHECKOUT','Gunakan checkout gabungan.');return json(await bookWisataSimulated(env,b,await requireBody(req)));}
     }
     if(m[2]==='interests'){
       if(partner)fail(403,'BOOKING_ACCESS_DENIED','Pilihan tambahan hanya untuk pemesan website');
