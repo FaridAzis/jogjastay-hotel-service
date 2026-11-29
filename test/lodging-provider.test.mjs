@@ -112,6 +112,26 @@ test('simultaneous hold and website booking share last unit; migration replay re
   assert.deepEqual(f.db.prepare('SELECT * FROM bookings').all(),before);
   assert.equal((await f.list()).data.offers.length,0);
 });
+test('exactly one of thirty independent holds gets the last room', async t => {
+  const f = fixture(t);
+  const [offer] = (await f.list()).data.offers;
+  assert.equal(offer.remaining, 1);
+
+  const responses = await Promise.all(Array.from({length: 30}, () => f.hold(f.body(offer))));
+  const winners = responses.filter(response => response.status === 201);
+  const soldOut = responses.filter(response =>
+    response.status === 409 && response.data.code === 'NOT_AVAILABLE');
+  assert.equal(winners.length, 1);
+  assert.equal(soldOut.length, 29);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM lodging_holds').get().n, 1);
+  assert.equal((await f.list()).data.offers.length, 0);
+
+  const release = await f.call('/interop/holds/' + winners[0].data.holdId + '/release', {
+    method: 'POST', idem: key()
+  });
+  assert.equal(release.status, 200);
+  assert.equal((await f.list()).data.offers[0].remaining, 1);
+});
 test('two adjacent reservations occupy one unit per night across their shared boundary',async t=>{
   const f=fixture(t);
   assert.equal((await f.book(20,21)).status,201);assert.equal((await f.book(21,22)).status,201);
