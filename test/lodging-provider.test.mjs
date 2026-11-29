@@ -205,7 +205,7 @@ function originFixture(t){
   const f=fixture(t);let seq=0;const holds=new Map(),calls=[];
   const dayA=day(20),dayB=day(21);
   const picks=[{provider:'transport',offerId:'vehicle-a',resourceId:'V-1',startDate:dayA,endDate:dayB,quantity:1,expectedTotalPrice:300000},{provider:'wisata',offerId:'ticket-a',resourceId:'1',startDate:dayA,endDate:dayA,quantity:2,expectedTotalPrice:40000},{provider:'wisata',offerId:'ticket-b',resourceId:'2',startDate:dayB,endDate:dayB,quantity:1,expectedTotalPrice:50000}];
-  const controls={reject:null,lost:null};
+  const controls={reject:null,lost:null,expire:null};
   const adapter=peer=>({async fetch(req){
     const p=new URL(req.url).pathname.split('/api/v1/interop/')[1];
     const json=(v,s=200)=>Response.json(v,{status:s});
@@ -223,6 +223,7 @@ function originFixture(t){
     if(action==='confirm'){
       calls.push('confirm:'+h.offerId);
       const {payment}=await req.json();assert.equal(payment.amount,h.totalPrice);
+      if(controls.expire===h.offerId){h.reservationState='expired';return json({code:'HOLD_EXPIRED'},409);}
       Object.assign(h,{reservationState:'reserved',paymentState:'paid',payment,voucher:{code:'V-'+id,bookingId:'V-'+id,vehicleId:h.resourceId,totalPrice:h.totalPrice}});
       if(controls.lost===h.offerId)throw Error('lost response');
       return json(h);
@@ -261,7 +262,7 @@ test('Hotel origin rejects selected unavailable service without room payment; re
   const r=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
   assert.equal(r.status,'REVIEW_REQUIRED',JSON.stringify(r));assert.equal(r.order.paymentState,'unpaid');
   assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
-  assert.deepEqual(f.calls,['hold:vehicle-a','hold:ticket-a','release:vehicle-a']);
+  assert.deepEqual(f.calls,['hold:vehicle-a','hold:ticket-a','release:vehicle-a','get:vehicle-a']);
 });
 
 test('owner-only Hotel origin API blocks separate payment, cancellation and legacy checkout',async t=>{
@@ -277,4 +278,27 @@ test('owner-only Hotel origin API blocks separate payment, cancellation and lega
   assert.equal((await f.call(path,{...auth,method:'DELETE',body:{reason:'QA'}})).data.code,'BASKET_EXISTS');
   assert.equal((await f.call(path+'/wisata-checkout',{...auth,method:'POST',body:{}})).data.code,'USE_ORIGIN_CHECKOUT');
   assert.deepEqual((await f.call(path+'/origin-checkout',auth)).data,r.data);
+});
+
+test('Hotel unfulfilled refund requires fresh exact evidence and replays without another provider call',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-REFUND-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ const {originCheckout,refundOriginUnfulfilled,originStatus}=await import('../src/origin-checkout.mjs');
+ f.controls.expire='ticket-a';
+ const r=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
+ assert.equal(r.status,'PARTIAL');
+ const failed=r.addons.find(i=>i.provider==='wisata'),confirmed=r.addons.find(i=>i.provider==='transport');
+ assert.equal(failed.refundEligible,true);
+ await assert.rejects(refundOriginUnfulfilled(f.env,id,{consent:true,itemIds:[confirmed.itemId]}),{code:'REFUND_NOT_ELIGIBLE'});
+ const input={consent:true,itemIds:[failed.itemId]};
+ const h=[...f.holds.values()].find(h=>h.offerId==='ticket-a');h.totalPrice++;
+ await assert.rejects(refundOriginUnfulfilled(f.env,id,input),{code:'REFUND_NOT_ELIGIBLE'});
+ assert.equal((await originStatus(f.env,id)).order.refundedTotal,0);h.totalPrice--;
+ const before=f.calls.length,result=await refundOriginUnfulfilled(f.env,id,input);
+ assert.deepEqual(f.calls.slice(before),['get:ticket-a']);
+ assert.equal(result.order.refundedTotal,40000);assert.equal(result.order.pendingAllocation,0);
+ assert.equal(result.order.netPaid,800000);
+ const after=f.calls.length;
+ assert.deepEqual(await refundOriginUnfulfilled(f.env,id,input),result);assert.equal(f.calls.length,after);
+ f.restart();assert.deepEqual(await originStatus(f.env,id),result);
 });
