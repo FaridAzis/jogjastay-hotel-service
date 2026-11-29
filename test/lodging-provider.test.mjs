@@ -32,9 +32,10 @@ function fixture(t){
   }};
   const restart=()=>{db.close();db=new DatabaseSync(filename);};
   t.after(()=>{db.close();rmSync(directory,{force:true,recursive:true});});
-  async function call(path,{method='GET',token=tokens[0],body,idem,raw,contentType='application/json'}={}){
+  async function call(path,{method='GET',token=tokens[0],body,idem,raw,contentType='application/json',bookingEmail}={}){
     const headers={};if(token)headers.Authorization='Bearer '+token;
     if(idem)headers['Idempotency-Key']=idem;
+    if(bookingEmail)headers['X-Booking-Email']=encodeURIComponent(bookingEmail);
     if(body||raw!==undefined)headers['Content-Type']=contentType;
     const res=await worker.fetch(new Request('https://local.example/api/v1'+path,{method,headers,...(raw!==undefined?{body:raw}:body?{body:JSON.stringify(body)}:{})}),env,{waitUntil(){}});
     return {status:res.status,data:await res.json()};
@@ -261,4 +262,19 @@ test('Hotel origin rejects selected unavailable service without room payment; re
   assert.equal(r.status,'REVIEW_REQUIRED',JSON.stringify(r));assert.equal(r.order.paymentState,'unpaid');
   assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
   assert.deepEqual(f.calls,['hold:vehicle-a','hold:ticket-a','release:vehicle-a']);
+});
+
+test('owner-only Hotel origin API blocks separate payment, cancellation and legacy checkout',async t=>{
+  const f=originFixture(t),email='origin-owner@example.test';
+  const room=await f.call('/hotel-bookings',{method:'POST',token:null,body:{hotelId:f.room.hotel_id,roomId:f.room.id,guestName:'Synthetic Owner',guestEmail:email,guestPhone:'0000000000',checkIn:day(20),checkOut:day(22),guests:1,lookupMode:'email'}});
+  assert.equal(room.status,201);
+  const path='/hotel-bookings/'+room.data.bookingId,auth={token:null,bookingEmail:email};
+  const payload={consent:true,method:'qris',addons:f.picks};
+  assert.equal((await f.call(path+'/origin-checkout',{method:'POST',token:null,body:payload})).status,403);
+  const r=await f.call(path+'/origin-checkout',{...auth,method:'POST',body:payload});
+  assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.status,'CONFIRMED');
+  assert.equal((await f.call(path+'/pay',{...auth,method:'POST',body:{method:'qris'}})).data.code,'BASKET_EXISTS');
+  assert.equal((await f.call(path,{...auth,method:'DELETE',body:{reason:'QA'}})).data.code,'BASKET_EXISTS');
+  assert.equal((await f.call(path+'/wisata-checkout',{...auth,method:'POST',body:{}})).data.code,'USE_ORIGIN_CHECKOUT');
+  assert.deepEqual((await f.call(path+'/origin-checkout',auth)).data,r.data);
 });
