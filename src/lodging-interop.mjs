@@ -58,13 +58,13 @@ async function offers(req,db,partner,key) {
   return json({provider:'hotel',generatedAt:iso(now),offers:result});
 }
 
-const snapshotQuery = `SELECT h.*,b.payment_status,b.status AS booking_status FROM lodging_holds h
+const snapshotQuery = `SELECT h.*,b.payment_status,b.payment_method,b.paid_amount,b.status AS booking_status FROM lodging_holds h
  LEFT JOIN bookings b ON b.id=h.booking_id`;
 // Contract 0.2: imageUrl is an absolute https URL or null, never a relative path.
 function httpsUrlOrNull(v) {
   try{const u=new URL(String(v||''));return u.protocol==='https:'&&!u.username&&!u.password?u.href:null;}catch{return null;}
 }
-function snapshot(h) {
+async function snapshot(db,h) {
   const reserved=h.state==='reserved';
   const state=h.booking_status==='cancelled'?'cancelled':h.state;
   const out={provider:'hotel',entityType:'lodging',holdId:h.id,externalRef:h.external_ref,offerId:h.offer_id,
@@ -72,9 +72,14 @@ function snapshot(h) {
     reservationState:state,paymentState:h.payment_status||'unpaid',fulfillmentState:reserved?h.booking_status:'not_assigned',
     expiresAt:iso(h.expires_at),totalPrice:h.total_price,currency:'IDR',priceType:'SIMULATED',simulation:true};
   // Contract 0.2: `voucher` exists only on a reserved hold. A null value breaks consumers that parse it when present.
-  if(reserved)out.voucher={code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
-    note:'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
+  if(state==='reserved')out.voucher={code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
+    note:h.payment_method==='partner_simulated'?'Pembayaran simulasi tercatat dari aplikasi asal.':'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
     totalPrice:h.total_price,currency:'IDR'};
+  if(state==='reserved'&&h.payment_status==='paid'&&h.payment_method==='partner_simulated'){
+    const receipt=await db.prepare('SELECT reference,amount FROM lodging_simulated_payments WHERE hold_id=?').bind(h.id).first();
+    if(!receipt||receipt.amount!==h.total_price||h.paid_amount!==h.total_price)fail(503,'PAYMENT_PROOF_UNAVAILABLE','Bukti pembayaran tidak konsisten.');
+    out.payment={method:'simulated',reference:receipt.reference,amount:receipt.amount};
+  }
   return out;
 }
 function textField(v,max) {return typeof v==='string'&&v.length<=max&&v.trim().length>0;}
@@ -103,9 +108,9 @@ async function createHold(req,db,partner,key,readBody) {
   const fingerprint=base64(await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify(normalized))));
   const lookup=()=>db.prepare(snapshotQuery+' WHERE h.partner_id=? AND (h.idempotency_key=? OR h.external_ref=?)')
     .bind(partner,idem,body.externalRef).first();
-  function replay(h){
+  async function replay(h){
     if(h.fingerprint!==fingerprint||h.idempotency_key!==idem)fail(409,'IDEMPOTENCY_CONFLICT','Kunci atau referensi telah dipakai.');
-    return json(snapshot(h));
+    return json(await snapshot(db,h));
   }
   const old=await lookup();
   if(old)return replay(old);
@@ -118,34 +123,84 @@ async function createHold(req,db,partner,key,readBody) {
       'HB-'+Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('').toUpperCase(),body.customer.name,body.customer.phone,
       o.room,o.hotel,o.nightly,o.expiry,o.start,o.end).run();
   const h=await lookup();
-  if(insert.meta.changes&&h)return json(snapshot(h),201);
+  if(insert.meta.changes&&h)return json(await snapshot(db,h),201);
   if(h)return replay(h);
   const current=await db.prepare('SELECT price_per_night,hotel_id FROM rooms WHERE id=?').bind(o.room).first();
   if(!current||current.price_per_night!==o.nightly||current.hotel_id!==o.hotel||o.expiry<=Date.now())fail(422,'INVALID_OFFER','Harga atau penawaran telah berubah.');
   fail(409,'NOT_AVAILABLE','Kamar tidak tersedia pada tanggal tersebut.');
 }
 
-async function manage(db,partner,id,action) {
-  const where=' WHERE id=? AND partner_id=?';
+async function paymentEnabled(env){
+  if(env.LODGING_SIMULATED_PAYMENT_ENABLED!=='true')return false;
+  try{await env.DB.prepare('SELECT hold_id FROM lodging_simulated_payments LIMIT 1').bind().first();return true;}
+  catch{return false;}
+}
+function parsePayment(body){
+  if(Object.keys(body).length===0)return null;
+  const p=body.payment;
+  if(Object.keys(body).length!==1||!p||typeof p!=='object'||Array.isArray(p)
+    ||Object.keys(p).length!==3||p.method!=='simulated'||typeof p.reference!=='string'
+    ||!/^[A-Za-z0-9_-]{1,100}$/.test(p.reference)||!Number.isSafeInteger(p.amount)||p.amount<0)
+      fail(400,'INVALID_PAYMENT','Pembayaran simulasi tidak valid.');
+  return p;
+}
+async function manage(env,partner,id,action,req,readBody) {
+  const db=env.DB,where=' WHERE id=? AND partner_id=?';
+  const lookup=()=>db.prepare(snapshotQuery+' WHERE h.id=? AND h.partner_id=?').bind(id,partner.id).first();
+  const old=await lookup();
+  if(!old)fail(404,'NOT_FOUND','Hold tidak ditemukan.');
   if(action==='confirm'){
-    // D1 executes the whole batch in one transaction, so inventory has exactly one owner.
-    await db.batch([
+    const pay=parsePayment(await readBody(req,{allowEmpty:true}));
+    const idem=requireIdempotency(req);
+    if(pay){
+      if(!await paymentEnabled(env))fail(503,'INTEROP_NOT_CONFIGURED','Pembayaran simulasi mitra belum diaktifkan.');
+      if(pay.amount!==old.total_price)fail(400,'INVALID_PAYMENT','Nominal harus sama dengan harga hold.');
+      const previous=await db.prepare('SELECT reference,amount,confirm_key FROM lodging_simulated_payments WHERE hold_id=?').bind(id).first();
+      if(previous&&(previous.reference!==pay.reference||previous.amount!==pay.amount||previous.confirm_key!==idem))
+        fail(409,'IDEMPOTENCY_CONFLICT','Pembayaran sudah tercatat dengan identitas berbeda.');
+      if(old.booking_status==='cancelled'||(old.state==='reserved'&&!previous&&(old.booking_status!=='confirmed'||old.payment_status!=='unpaid')))
+        fail(409,'HOLD_NOT_ACTIVE','Reservasi tidak dapat menerima pembayaran ini.');
+    }
+    const batch=[
       db.prepare(`UPDATE lodging_holds SET state='reserved' ${where} AND state='awaiting_payment' AND expires_at>${clock}`).bind(id,partner.id),
       db.prepare(`INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_phone,check_in_date,check_out_date,total_price,source)
         SELECT booking_id,hotel_id,room_id,customer_name,customer_phone,check_in_date,check_out_date,total_price,?
-        FROM lodging_holds ${where} AND state='reserved' AND customer_name IS NOT NULL`).bind(partner.name,id,partner.id),
-      db.prepare("UPDATE lodging_holds SET customer_name=NULL,customer_phone=NULL"+where+" AND state='reserved'").bind(id,partner.id)
-    ]);
+        FROM lodging_holds ${where} AND state='reserved' AND customer_name IS NOT NULL`).bind(partner.name,id,partner.id)
+    ];
+    if(pay){
+      batch.push(db.prepare(`INSERT INTO lodging_simulated_payments(hold_id,reference,amount,confirm_key,created_at)
+        SELECT h.id,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        FROM lodging_holds h JOIN bookings b ON b.id=h.booking_id
+        WHERE h.id=? AND h.partner_id=? AND h.state='reserved' AND b.status='confirmed' AND b.payment_status='unpaid' AND h.total_price=?
+        ON CONFLICT(hold_id) DO NOTHING`).bind(pay.reference,pay.amount,idem,id,partner.id,pay.amount));
+      batch.push(db.prepare(`UPDATE bookings SET payment_status='paid',payment_method='partner_simulated',paid_amount=total_price,paid_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE status='confirmed' AND payment_status='unpaid' AND id IN (
+          SELECT h.booking_id FROM lodging_holds h JOIN lodging_simulated_payments p ON p.hold_id=h.id
+          WHERE h.id=? AND h.partner_id=? AND h.state='reserved' AND p.reference=? AND p.amount=? AND p.confirm_key=?)`)
+        .bind(id,partner.id,pay.reference,pay.amount,idem));
+    }
+    batch.push(db.prepare("UPDATE lodging_holds SET customer_name=NULL,customer_phone=NULL"+where+" AND state='reserved'").bind(id,partner.id));
+    await db.batch(batch);
+    if(pay){
+      const h=await lookup();
+      if(h.state==='reserved'){
+        const receipt=await db.prepare('SELECT reference,amount,confirm_key FROM lodging_simulated_payments WHERE hold_id=?').bind(id).first();
+        if(!receipt||receipt.reference!==pay.reference||receipt.amount!==pay.amount||receipt.confirm_key!==idem)
+          fail(409,'IDEMPOTENCY_CONFLICT','Konfirmasi pembayaran tidak cocok dengan jurnal.');
+        if(h.booking_status==='cancelled'||h.payment_status!=='paid'||h.payment_method!=='partner_simulated')
+          fail(409,'HOLD_NOT_ACTIVE','Pembayaran tidak aktif.');
+      }
+    }
   }
   if(action==='release')await db.prepare(`UPDATE lodging_holds SET state='cancelled',customer_name=NULL,customer_phone=NULL
     ${where} AND state='awaiting_payment' AND expires_at>${clock}`).bind(id,partner.id).run();
   await expire(db);
-  const h=await db.prepare(snapshotQuery+' WHERE h.id=? AND h.partner_id=?').bind(id,partner.id).first();
+  const h=await lookup();
   if(!h)fail(404,'NOT_FOUND','Hold tidak ditemukan.');
   if(action==='confirm'&&h.state==='expired')fail(409,'HOLD_EXPIRED','Hold kamar kedaluwarsa.');
   if(action==='confirm'&&h.state==='cancelled')fail(409,'HOLD_RELEASED','Hold kamar telah dilepas.');
   if(action==='release'&&h.state==='reserved')fail(409,'ALREADY_CONFIRMED','Reservasi telah dikonfirmasi.');
-  return json(snapshot(h));
+  return json(await snapshot(db,h));
 }
 function expire(db){
   return db.prepare(`UPDATE lodging_holds SET state='expired', customer_name=NULL, customer_phone=NULL
@@ -158,8 +213,9 @@ export async function handleLodging(req,env,partner,path,readBody) {
   const [, ,route,id,action]=path.split('/');
   if(route==='capabilities'&&req.method==='GET'){
     await env.DB.prepare('SELECT id FROM lodging_holds LIMIT 1').bind().first();
+    const pay=await paymentEnabled(env);
     return json({contract:'0.2.0',provider:'hotel',entityTypes:['lodging'],holds:true,durableStorage:true,holdTtlMinutes:15,
-      endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:false});
+      endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:pay,paymentMode:pay?'simulated':'none'});
   }
   if(route==='offers'&&req.method==='GET')return offers(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY));
   if(route==='holds'&&!id&&req.method==='POST'){
@@ -168,7 +224,7 @@ export async function handleLodging(req,env,partner,path,readBody) {
   }
   if(route==='holds'&&id&&req.method===(action?'POST':'GET')){
     if(action)requireIdempotency(req);
-    return manage(env.DB,partner,id,action);
+    return manage(env,partner,id,action,req,readBody);
   }
   fail(405,'METHOD_NOT_ALLOWED','Metode tidak tersedia untuk rute ini.');
 }
