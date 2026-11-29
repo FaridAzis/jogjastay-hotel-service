@@ -110,3 +110,15 @@ export async function listCatalogEvents(env){
  const rows=(await env.DB.prepare('SELECT payload FROM catalog_event_inbox WHERE scope=? ORDER BY received_at DESC,provider,sequence DESC LIMIT 100').bind(env.BOOKING_EVENT_SCOPE||'').all()).results;
  return {events:rows.map(row=>JSON.parse(row.payload))};
 }
+
+export async function catalogueRevisions(env){
+ const revisions={transport:0,wisata:0};
+ if(env.CATALOG_EVENT_SYNC_ENABLED!=='true')return {enabled:false,revisions};
+ const scope=env.BOOKING_EVENT_SCOPE;
+ if(!['staging','production'].includes(scope))return {enabled:false,revisions};
+ for(const peer of Object.keys(revisions)){
+  const row=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM catalog_event_inbox WHERE scope=? AND provider=?').bind(scope,peer).first();
+  revisions[peer]=row.cursor;
+ }
+ return {enabled:true,revisions};
+}

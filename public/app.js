@@ -751,10 +751,29 @@ function openBooking(r) {
   const originSection=document.createElement('section');originSection.className='booking-addon';originSection.hidden=true;originSection.id='originSelection';
   originSection.innerHTML='<h3>Layanan tambahan dalam satu pesanan</h3><p>Pilih sampai enam penawaran berbeda. Semua layanan divalidasi sebelum pembayaran simulasi.</p><div id="originSelected" aria-live="polite"></div><label class="interest-check"><input type="checkbox" id="originConsent"><span>Saya setuju data kontak dikirim ke provider layanan yang saya pilih.</span></label>';
   form.querySelector('.checkout-review').before(originSection);
+  let catalogBaseline=null,catalogPending=false,catalogBlocked=false;
+  const sameCatalog=(a,b)=>['transport','wisata'].every(p=>a?.[p]===b?.[p]);
+  async function checkCatalog(){
+    if(!originMode||!form.isConnected||catalogPending||frozen)return;
+    catalogPending=true;
+    try{
+      const data=await api('/interop/origin/catalog-revisions');
+      if(!form.isConnected||frozen||data.enabled!==true)return;
+      const next=data.revisions;
+      if(catalogBaseline&&!sameCatalog(catalogBaseline,next)){
+        const hadSelection=originItems.length||rentalPicker.get()||addonState.quote;
+        originItems=[];rentalPicker.clear();clearAddonQuote();
+        form.querySelector('#originConsent').checked=false;renderOriginSelection();
+        if(hadSelection){catalogBlocked=true;form.querySelector('#bookErr').textContent='Katalog mitra berubah. Cari ulang layanan, atau tinjau ulang pesanan kamar sebelum melanjutkan.';}
+      }
+      catalogBaseline=next;
+    }catch{/* Live holds remain authoritative when the signal is unavailable. */}
+    finally{catalogPending=false;}
+  }
   function addOriginItem(item,label){
     if(originItems.some(x=>x.offerId===item.offerId&&x.provider===item.provider)){toast('Penawaran sudah dipilih.',false);return;}
     if(originItems.length>=6){toast('Maksimal enam layanan tambahan.',false);return;}
-    originItems.push({...item,label});renderOriginSelection();
+    originItems.push({...item,label});catalogBlocked=false;form.querySelector('#bookErr').textContent='';renderOriginSelection();
   }
   function renderOriginSelection(){
     const el=form.querySelector('#originSelected');
@@ -940,10 +959,16 @@ function openBooking(r) {
   });
 
   let lastBookingBody='', bookingKey='', frozen=null;
+  const catalogTimer=setInterval(()=>{if(!form.isConnected){clearInterval(catalogTimer);return;}void checkCatalog();},15000);
+  void checkCatalog();
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn=$('#bookBtn'),errBox=$('#bookErr');
-    if(btn.disabled||!originReady)return;
+    if(btn.disabled||!originReady||catalogPending)return;
+    if(!frozen&&originMode){
+      btn.disabled=true;await checkCatalog();if(!form.isConnected)return;btn.disabled=false;
+      if(catalogBlocked){catalogBlocked=false;return;}
+    }
     if(!frozen){
       const name=form.guestName.value.trim();
       if(!name){errBox.textContent='Nama tamu wajib diisi.';form.guestName.focus();return;}

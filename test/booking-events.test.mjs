@@ -106,3 +106,10 @@ test('Hotel catalogue consumer uses independent scoped cursor and atomic replay 
  assert.equal((await listCatalogEvents({...env,BOOKING_EVENT_SCOPE:'production'})).events.length,0);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
 });
+
+import {catalogueRevisions} from '../src/booking-events.mjs';
+test('public catalogue revisions expose only current scope counters',async()=>{
+ const db={prepare(sql){assert.ok(sql.includes('catalog_event_inbox'));return {bind(scope,peer){assert.equal(scope,'staging');return {first:async()=>({cursor:peer==='wisata'?9:3})}}}}};
+ assert.deepEqual(await catalogueRevisions({DB:db,BOOKING_EVENT_SCOPE:'staging',CATALOG_EVENT_SYNC_ENABLED:'true'}),{enabled:true,revisions:{transport:3,wisata:9}});
+ assert.deepEqual(await catalogueRevisions({DB:db,BOOKING_EVENT_SCOPE:'production'}),{enabled:false,revisions:{transport:0,wisata:0}});
+});

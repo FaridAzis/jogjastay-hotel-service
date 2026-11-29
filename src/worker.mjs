@@ -1,4 +1,4 @@
-import {bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents} from './booking-events.mjs';
+import {bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
 import {originCheckout,originStatus,reconcileOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
@@ -275,6 +275,7 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const rows=await all(db,`SELECT r.*,h.name AS hotel_name,h.area AS hotel_area,h.rating AS hotel_rating,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id ${city?'WHERE h.city=?':''} ORDER BY r.hotel_id,r.price_per_night`,...(city?[city]:[]));
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
+  if(method==='GET'&&path==='/interop/origin/catalog-revisions')return json(await catalogueRevisions(env));
   if(method==='GET'&&path==='/interop/rental/capabilities')return json(await rentalCapability(env));
   if(method==='GET'&&path==='/interop/wisata/capabilities'){const s=await wisataCheckoutStatus(env,'');return json({bookingAvailable:s.bookingAvailable,originCheckout:env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true'});}
   if(method==='GET'&&path==='/interop/origin/wisata-offer'){
