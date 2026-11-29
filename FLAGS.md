@@ -13,7 +13,7 @@ Baseline `a7a7ce47a39326fa04a8fc7a19bf89a1d7cbdd2d`. Contract 0.3 [PR #43](https
 | `CATALOG_EVENT_SYNC_ENABLED` | Off unless exact true | Reader credentials and inbox/cursor tests | Set false |
 | `BOOKING_EVENT_SCOPE / BOOKING_EVENT_TRANSPORT_TOKEN / BOOKING_EVENT_WISATA_TOKEN` | Off without valid scope and credentials; independent booking-sync flag absent | Staging peers, duplicate/cursor/backoff tests | Stop scheduler and remove outbound reader credentials |
 | `BOOKING_EVENT_FEED_KEYS` | Off without reader credentials | Separate reader credentials and event schema tests | Revoke dedicated reader credentials |
-| `WEBHOOKS_ENABLED` | Absent is off; JavaScript truthiness means string false is not reliable | Fix exact boolean gate and review destination/privacy before enabling | Unset variable; false is not yet safe |
+| `WEBHOOKS_ENABLED` | Automatic dispatch off unless exact string true (patched in preflight) | Review destination/privacy before enabling | Set false or unset; explicit authenticated admin test remains a separate action |
 
 ## Pending
 

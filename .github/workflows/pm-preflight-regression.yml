@@ -1,0 +1,25 @@
+name: PM preflight - JogjaStay regression
+on:
+  push:
+    branches: [prep/pm-030-baseline]
+    paths:
+      - 'src/worker.mjs'
+      - 'test/webhook-flag.test.mjs'
+      - '.github/workflows/pm-preflight-regression.yml'
+permissions:
+  contents: read
+jobs:
+  local-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test exact opt-in and existing local tests
+        run: |
+          node --test test/webhook-flag.test.mjs
+          npm run check
