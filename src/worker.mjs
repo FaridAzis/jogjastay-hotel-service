@@ -1,3 +1,4 @@
+import {bookingEventFeed} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
@@ -489,6 +490,7 @@ export default {
     if(method==='GET'&&['/health','/api/v1/health'].includes(pathname)){
       const row=await one(env.DB,'SELECT COUNT(*) n FROM hotels');return withHeaders(json({status:'ok',service:'hotel-service',database:'D1',hotels:row.n}),req,env);
     }
+    if(method==='GET'&&pathname==='/api/v1/interop/booking-events')return withHeaders(await bookingEventFeed(req,env),req,env);
     if(method==='GET'&&pathname==='/api/docs')return withHeaders(await respondAsset(env,req,'/docs'),req,env);
     if(method==='GET'&&pathname==='/api/v1/semantic')return withHeaders(json(sharedCRS),req,env);
     if(method==='GET'&&pathname==='/api/v1/semantic/regions')return withHeaders(json(semanticDescription),req,env);
