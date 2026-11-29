@@ -1,7 +1,7 @@
 import {bookingEventFeed,syncBookingEvents,listBookingEvents} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
 import {originCheckout,originStatus,reconcileOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
-import {wisataCheckoutStatus,bookWisataSimulated} from './wisata-checkout.mjs';
+import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
@@ -276,7 +276,15 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     const prices=await roomsWithDate(db,rows,q.get('checkIn'),q.get('checkOut'));return json(prices.map((room,i)=>({...room,hotelName:rows[i].hotel_name,hotelArea:rows[i].hotel_area,hotelRating:rows[i].hotel_rating})));
   }
   if(method==='GET'&&path==='/interop/rental/capabilities')return json(await rentalCapability(env));
-  if(method==='GET'&&path==='/interop/wisata/capabilities'){const s=await wisataCheckoutStatus(env,'');return json({bookingAvailable:s.bookingAvailable});}
+  if(method==='GET'&&path==='/interop/wisata/capabilities'){const s=await wisataCheckoutStatus(env,'');return json({bookingAvailable:s.bookingAvailable,originCheckout:env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true'});}
+  if(method==='GET'&&path==='/interop/origin/wisata-offer'){
+    if(env.HOTEL_ORIGIN_CHECKOUT_ENABLED!=='true')fail(503,'ORIGIN_NOT_READY','Checkout gabungan belum aktif.');
+    const id=wisataId(q.get('destinationId')),date=wisataDate(q.get('date')),qty=natural(q.get('qty'),'qty',1,20),client=wisataInterop(env);
+    const cap=await client.capability();if(qty>cap.maxQuantity)fail(400,'INVALID_QUANTITY','Jumlah tiket tidak valid.');
+    const d=await client.request('offers',{query:{startDate:date,endDate:date,entityType:'tourist_attraction',quantity:String(qty),limit:'100'}});
+    const o=d.provider==='wisata'&&Array.isArray(d.offers)?d.offers.find(o=>o.provider==='wisata'&&o.entityType==='tourist_attraction'&&o.resourceId===id&&o.period?.startDate===date&&o.period?.endDate===date&&o.quantity===qty&&o.available===true&&o.remaining>=qty&&o.currency==='IDR'&&o.simulation===true&&Number.isSafeInteger(o.totalPrice)&&o.totalPrice>=0&&typeof o.offerId==='string'&&o.offerId.length<=400&&Date.parse(o.expiresAt)>Date.now()):null;
+    return json({offer:o?{provider:'wisata',offerId:o.offerId,resourceId:id,startDate:date,endDate:date,quantity:qty,expectedTotalPrice:o.totalPrice}:null});
+  }
   if(method==='GET'&&path==='/interop/rental/offers'){
     const driver=q.get('withDriver')||'false',type=q.get('type')||'mobil';
     if(!['true','false'].includes(driver)||!['mobil','motor'].includes(type)||(type==='motor'&&driver==='true'))fail(400,'INVALID_RENTAL_FILTER','Pilihan kendaraan tidak valid');
@@ -371,7 +379,8 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
     if(method==='GET'&&m[2]==='rental-status')return json({rentalInterop:await rentalForHotel(env,id)});
     if(method==='GET'&&!m[2]){
       const result=toBooking(b),rentalInterop=await rentalForHotel(env,id);
-      return json(rentalInterop?{...result,rentalInterop}:result);
+      const basket=!partner&&b.source==='website'?await originStatus(env,id):null;
+      return json({...result,...(rentalInterop?{rentalInterop}:{}),...(basket?.order?{originBasket:basket}:{}),...(env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true'?{originCheckout:true}:{})});
     }
     if(method==='POST'&&m[2]==='pay')return json(await payBooking(env,ctx,id,await requireBody(req),actor));
     if(method==='DELETE'&&!m[2])return json(await cancelBooking(env,ctx,id,(await requireBody(req,{allowEmpty:true})).reason||q.get('reason'),actor));
