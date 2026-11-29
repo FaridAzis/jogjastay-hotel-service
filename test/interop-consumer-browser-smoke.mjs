@@ -7,6 +7,7 @@ const assets=Object.fromEntries(['index.html','app.js','style.css'].map(x=>[x,re
 const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10),d1=day(10),d2=day(12);
 const hotel={hotelId:'H-TEST',name:'Jogja Test Hotel',city:'Sleman',area:'Seturan',rating:4,imageUrl:'',description:'Hotel kontrol'};
 const room={roomId:'R-TEST',hotelId:'H-TEST',hotelName:hotel.name,hotelArea:'Seturan',roomType:'Standard',pricePerNight:275000,nights:2,totalPrice:550000,capacity:2,unitsAvailable:3,sizeM2:20,bedType:'Queen',description:'Ruang kontrol',facilities:['Wi-Fi'],imageUrl:''};
+let originMode=false,originResult=null;
 let writes=[],ready=true,lose=true,roomPaid=false,losePay=true,rentalPayReady=false,ticketReady=false,ticketCheckout=null,latestRental=null;
 const server=createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost'),p=u.pathname;
@@ -15,7 +16,9 @@ const server=createServer(async(req,res)=>{
  if(p==='/'||p==='/app.js'||p==='/style.css')return reply(assets[p==='/'?'index.html':p.slice(1)],p==='/'?'text/html':p.endsWith('.js')?'application/javascript':'text/css');
  if(p==='/api/v1/hotels')return json([hotel]);
  if(p==='/api/v1/rooms')return json([room]);
- if(p==='/api/v1/interop/wisata/capabilities')return json({bookingAvailable:ticketReady});
+ if(p==='/api/v1/interop/wisata/capabilities')return json({bookingAvailable:ticketReady,...(originMode?{originCheckout:true}:{})});
+ if(p==='/api/v1/interop/origin/wisata-offer'){const date=u.searchParams.get('date'),qty=Number(u.searchParams.get('qty'));return json({offer:{provider:'wisata',offerId:'ticket-'+date,resourceId:'1',startDate:date,endDate:date,quantity:qty,expectedTotalPrice:40000}});}
+ if(p==='/api/v1/hotel-bookings/HB-TEST/origin-checkout'&&req.method==='GET')return json(originResult||{status:'NONE',order:null,addons:[]});
  if(p==='/api/v1/interop/rental/capabilities')return json({enabled:true,bookingAvailable:ready,...(rentalPayReady?{paymentAvailable:true}:{})});
  if(p==='/api/v1/interop/rental/offers')return json({vehicles:[{id:'BRIO',offerId:'OFFER-TEST',name:'Honda Brio',type:'mobil',withDriver:false,startDate:d1,endDate:d2,totalPrice:750000}]});
  if(p==='/api/v1/hotels/H-TEST/recommendations')return json({destinations:[{wisataId:1,name:'Taman Sari (Istana Air)',city:'Yogyakarta'}]});
@@ -26,6 +29,11 @@ const server=createServer(async(req,res)=>{
  if(req.method==='POST'){
   let raw='';for await(const chunk of req)raw+=chunk;
   writes.push({p,body:JSON.parse(raw),key:req.headers['idempotency-key']});
+  if(p==='/api/v1/hotel-bookings/HB-TEST/origin-checkout'){
+   const x=JSON.parse(raw);assert.equal(x.consent,true);assert.equal(x.method,'transfer');assert.equal(x.addons.length,3);assert.equal(x.addons.filter(i=>i.provider==='wisata').length,2);assert.equal(x.addons.filter(i=>i.provider==='transport').length,1);
+   const total=550000+x.addons.reduce((n,i)=>n+i.expectedTotalPrice,0);
+   originResult={status:'CONFIRMED',order:{paymentState:'paid',paymentReference:'PAY-ORIGIN-QA',roomTotal:550000,totalPrice:total,allocatedTotal:total,pendingAllocation:0},addons:x.addons.map((i,k)=>({provider:i.provider,state:'CONFIRMED',paymentState:'paid',totalPrice:i.expectedTotalPrice,voucher:{code:'V-QA-'+k}}))};return json(originResult);
+  }
   if(p==='/api/v1/hotel-bookings/HB-TEST/pay'){
    assert.equal(decodeURIComponent(req.headers['x-booking-email']),'guest@example.test');
    assert.equal(JSON.parse(raw).method,'transfer');
@@ -211,4 +219,16 @@ try{
  await p.close();
  console.log('PASS in-app room payment including lost-response reconciliation; no external navigation.');
  console.log('PASS consent, provider-offer checkout, same-key UI retry, no duplicate deep link, capability unavailable room-only fallback.');
+ originMode=true;ready=true;rentalPayReady=true;ticketReady=true;writes=[];p=await open();
+ await p.locator('#originSelection').waitFor({state:'visible'});
+ await p.locator('#preBookingRental summary').click();await p.selectOption('#preBookingRental [data-rental-kind]','mobil');await p.selectOption('#preBookingRental [data-rental-model]','BRIO');await p.click('#originAddRental');
+ await p.selectOption('#addonDestination','1');await p.fill('#addonVisitDate',d1);await p.click('#addonCheck');await p.click('#addonApply');
+ await p.fill('#addonVisitDate',day(11));await p.click('#addonCheck');await p.click('#addonApply');
+ assert.equal(await p.locator('#originSelected [data-origin-remove]').count(),3);
+ await p.click('#bookBtn');assert.equal(writes.length,0);
+ await p.check('#originConsent');await p.click('#bookBtn');await p.locator('#originPayForm').waitFor();assert.equal(writes.length,1);assert.equal(writes[0].p,'/api/v1/hotel-bookings');
+ await p.check('#originPayForm [name=consent]');await p.click('#originPayBtn');await p.getByRole('heading',{name:'Seluruh layanan terkonfirmasi'}).waitFor();
+ assert.equal(writes.length,2);assert.equal(writes[1].p,'/api/v1/hotel-bookings/HB-TEST/origin-checkout');
+ assert.match(await p.locator('#modalPanel').innerText(),/PAY-ORIGIN-QA/);assert.match(await p.locator('#modalPanel').innerText(),/V-QA-2/);await p.close();
+ console.log('PASS Hotel origin multi-add-on UI uses one origin payment mutation and displays verified vouchers (mock responses).');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
