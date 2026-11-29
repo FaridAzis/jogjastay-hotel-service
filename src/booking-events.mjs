@@ -77,3 +77,14 @@ export async function listBookingEvents(env){
  const rows=(await env.DB.prepare('SELECT payload FROM booking_event_inbox WHERE scope=? ORDER BY received_at DESC,provider,sequence DESC LIMIT 100').bind(env.BOOKING_EVENT_SCOPE||'').all()).results;
  return {events:rows.map(row=>JSON.parse(row.payload))};
 }
+
+export async function catalogEventFeed(req,env){
+ if(!await authorized(req,env))return json({code:'UNAUTHORIZED',message:'Booking event credential required'},401);
+ const q=new URL(req.url).searchParams,a=q.get('after')??'0',l=q.get('limit')??'50';
+ const after=Number(a),limit=Number(l);
+ if(!/^[0-9]{1,16}$/.test(a)||!/^[0-9]{1,3}$/.test(l)||!Number.isSafeInteger(after)||after<0||limit<1||limit>100)
+  return json({code:'INVALID_CURSOR',message:'Invalid event cursor or page size'},400);
+ const rows=(await env.DB.prepare('SELECT * FROM catalog_event_outbox WHERE sequence>? ORDER BY sequence LIMIT ?').bind(after,limit+1).all()).results;
+ const events=rows.slice(0,limit).map(r=>({eventId:'hotel:catalog:'+r.sequence,sequence:r.sequence,provider:'hotel',type:r.event_type,resourceId:r.resource_id,priceChanged:!!r.price_changed,capacityChanged:!!r.capacity_changed,occurredAt:r.occurred_at}));
+ return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
+}

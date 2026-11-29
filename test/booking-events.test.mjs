@@ -47,3 +47,35 @@ test('Hotel receives peer events with scoped cursor, replay safety and no invent
  assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
  assert.equal((await listBookingEvents({...env,BOOKING_EVENT_SCOPE:'production'})).events.length,0);
 });
+
+test('hotel catalogue invalidation covers room price, stock, details and rollback independently',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../db/seed.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../db/migrations/008_catalog_events.sql',import.meta.url),'utf8'));
+ const room=db.prepare('SELECT id,hotel_id,price_per_night,total_units FROM rooms LIMIT 1').get();
+ const key='local-hotel-catalog-test-credential-123456789';
+ const env={BOOKING_EVENT_FEED_KEYS:'transport:'+key,DB:{prepare(sql){return {bind(...args){return {all:async()=>({results:db.prepare(sql).all(...args)})}}}}}};
+ const feed=async(path='catalog-events',q='',token=key)=>{
+  const r=await worker.fetch(new Request('https://hotel.example/api/v1/interop/'+path+q,{headers:token?{Authorization:'Bearer '+token}:{}}),env,{});
+  return {status:r.status,data:await r.json(),cache:r.headers.get('Cache-Control')};
+ };
+ const cursor=(await feed()).data.nextCursor;
+ const query='?after='+cursor;
+ db.exec('BEGIN');db.prepare('UPDATE rooms SET price_per_night=price_per_night+1 WHERE id=?').run(room.id);db.exec('ROLLBACK');
+ assert.deepEqual((await feed('catalog-events',query)).data.events,[]);
+ db.prepare('UPDATE rooms SET price_per_night=price_per_night+1 WHERE id=?').run(room.id);
+ db.prepare('UPDATE rooms SET total_units=total_units+1 WHERE id=?').run(room.id);
+ db.prepare('UPDATE rooms SET description=description||? WHERE id=?').run(' QA-detail',room.id);
+ db.prepare('UPDATE rooms SET total_units=total_units WHERE id=?').run(room.id);
+ const result=await feed('catalog-events',query);
+ assert.equal(result.status,200);assert.equal(result.cache,'no-store');
+ assert.deepEqual(result.data.events.map(e=>[e.type,e.resourceId,e.priceChanged,e.capacityChanged]),[
+  ['catalog.changed',room.id,true,false],['catalog.changed',room.id,false,true],['catalog.changed',room.id,false,false]
+ ]);
+ assert.ok(!JSON.stringify(result).includes('QA-detail'));
+ assert.deepEqual((await feed('catalog-events',query)).data,result.data);
+ assert.equal((await feed('catalog-events','?limit=101')).status,400);
+ assert.equal((await feed('catalog-events','','')).status,401);
+ assert.deepEqual((await feed('booking-events')).data.events,[]);
+});
