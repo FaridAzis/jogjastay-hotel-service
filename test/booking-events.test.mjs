@@ -60,7 +60,16 @@ test('hotel catalogue invalidation covers room price, stock, details and rollbac
   const r=await worker.fetch(new Request('https://hotel.example/api/v1/interop/'+path+q,{headers:token?{Authorization:'Bearer '+token}:{}}),env,{});
   return {status:r.status,data:await r.json(),cache:r.headers.get('Cache-Control')};
  };
- const cursor=(await feed()).data.nextCursor;
+ let cursor=0;
+ for(let page=0;page<100;page++){
+  const initial=await feed('catalog-events','?after='+cursor+'&limit=50');
+  assert.equal(initial.status,200);
+  assert.ok(initial.data.nextCursor>=cursor);
+  if(initial.data.hasMore)assert.ok(initial.data.nextCursor>cursor);
+  cursor=initial.data.nextCursor;
+  if(!initial.data.hasMore)break;
+  assert.ok(page<99,'Seed catalogue exceeds test pagination bound');
+ }
  const query='?after='+cursor;
  db.exec('BEGIN');db.prepare('UPDATE rooms SET price_per_night=price_per_night+1 WHERE id=?').run(room.id);db.exec('ROLLBACK');
  assert.deepEqual((await feed('catalog-events',query)).data.events,[]);
