@@ -23,3 +23,13 @@ BEGIN
  INSERT INTO catalog_event_outbox(event_type,resource_id,price_changed,capacity_changed,occurred_at)
  SELECT 'catalog.changed',id,0,0,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM rooms WHERE hotel_id=NEW.id;
 END;
+
+CREATE TABLE IF NOT EXISTS catalog_event_inbox (
+ scope TEXT NOT NULL, provider TEXT NOT NULL, sequence INTEGER NOT NULL,
+ payload TEXT NOT NULL, received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(scope,provider,sequence)
+);
+CREATE TRIGGER IF NOT EXISTS catalog_inbox_immutable_v1 BEFORE UPDATE OF payload ON catalog_event_inbox
+WHEN OLD.payload IS NOT NEW.payload BEGIN
+ SELECT RAISE(ABORT,'Conflicting catalogue replay');
+END;

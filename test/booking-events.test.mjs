@@ -88,3 +88,21 @@ test('hotel catalogue invalidation covers room price, stock, details and rollbac
  assert.equal((await feed('catalog-events','','')).status,401);
  assert.deepEqual((await feed('booking-events')).data.events,[]);
 });
+
+import {syncPeerCatalog,listCatalogEvents} from '../src/booking-events.mjs';
+test('Hotel catalogue consumer uses independent scoped cursor and atomic replay validation',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ const D1={prepare(sql){return{bind(...args){return{first:async()=>db.prepare(sql).get(...args),all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_WISATA_TOKEN:'local-event-fixture-wisata-123456789',CATALOG_EVENT_SYNC_ENABLED:'true'};
+ const e={eventId:'wisata:catalog:1',sequence:1,provider:'wisata',type:'catalog.changed',resourceId:'12',priceChanged:true,capacityChanged:false,occurredAt:'2026-11-29T06:00:00.000Z'};
+ const page=(events,nextCursor)=>Response.json({events,nextCursor,hasMore:false});
+ assert.equal((await syncPeerCatalog({...env,CATALOG_EVENT_SYNC_ENABLED:'false'},'wisata',()=>{throw Error('Unexpected fetch')})).status,'disabled');
+ assert.equal((await syncPeerCatalog(env,'wisata',async url=>{assert.ok(url.endsWith('/catalog-events?limit=50&after=0'));return page([{...e,private:'discard'}],1);})).nextCursor,1);
+ assert.equal((await syncPeerCatalog(env,'wisata',async url=>{assert.ok(url.endsWith('after=1'));return page([],1);})).received,0);
+ const e2={...e,eventId:'wisata:catalog:2',sequence:2};
+ await assert.rejects(syncPeerCatalog(env,'wisata',async()=>page([{...e2,priceChanged:1}],2)));
+ await assert.rejects(syncPeerCatalog(env,'wisata',async()=>{db.prepare('INSERT INTO catalog_event_inbox(scope,provider,sequence,payload) VALUES(?,?,?,?)').run('staging','wisata',2,JSON.stringify(e2));return page([{...e2,priceChanged:false},{...e2,eventId:'wisata:catalog:3',sequence:3}],3);}));
+ const stored=(await listCatalogEvents(env)).events;assert.equal(stored.length,2);assert.ok(!JSON.stringify(stored).includes('discard'));
+ assert.equal((await listCatalogEvents({...env,BOOKING_EVENT_SCOPE:'production'})).events.length,0);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
+});

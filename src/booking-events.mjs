@@ -49,13 +49,24 @@ function cleanEvent(e,peer,after){
  if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt)))throw Error('Invalid event timestamp');
  clean.occurredAt=e.occurredAt;return clean;
 }
-export async function syncPeerEvents(env,peer,fetcher=fetch){
+function cleanCatalogEvent(e,peer,after){
+ if(!e||!Number.isSafeInteger(e.sequence)||e.sequence<=after||e.provider!==peer||e.eventId!==peer+':catalog:'+e.sequence||!['catalog.created','catalog.changed','catalog.deleted'].includes(e.type))throw Error('Invalid catalogue identity');
+ if(typeof e.resourceId!=='string'||!(/^[A-Za-z0-9_.:-]{1,128}$/).test(e.resourceId)||typeof e.priceChanged!=='boolean'||typeof e.capacityChanged!=='boolean')throw Error('Invalid catalogue resource');
+ if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt))||new Date(e.occurredAt).toISOString()!==e.occurredAt)throw Error('Invalid timestamp');
+ return {eventId:e.eventId,sequence:e.sequence,provider:peer,type:e.type,resourceId:e.resourceId,priceChanged:e.priceChanged,capacityChanged:e.capacityChanged,occurredAt:e.occurredAt};
+}
+export async function syncPeerEvents(env,peer,fetcher=fetch){return syncStream(env,peer,fetcher,false);}
+export async function syncPeerCatalog(env,peer,fetcher=fetch){
+ if(env.CATALOG_EVENT_SYNC_ENABLED!=='true')return {status:'disabled'};
+ return syncStream(env,peer,fetcher,true);
+}
+async function syncStream(env,peer,fetcher,catalog){
  const scope=env.BOOKING_EVENT_SCOPE,origin=ORIGINS[scope]?.[peer],token=env['BOOKING_EVENT_'+peer.toUpperCase()+'_TOKEN'];
  if(!origin||typeof token!=='string'||token.length<32||token.length>256||/\s/.test(token))return {status:'disabled'};
- const db=env.DB;
- const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM booking_event_inbox WHERE scope=? AND provider=?').bind(scope,peer).first();
+ const db=env.DB,table=catalog?'catalog_event_inbox':'booking_event_inbox',stream=catalog?'catalog-events':'booking-events';
+ const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM '+table+' WHERE scope=? AND provider=?').bind(scope,peer).first();
  const after=result.cursor;
- const response=await fetcher(origin+'/api/v1/interop/booking-events?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});
+ const response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});
  if(response.status!==200)throw Error('Peer unavailable');
  const reader=response.body?.getReader();if(!reader)throw Error('Empty event page');
  const decoder=new TextDecoder();let raw='',size=0;
@@ -63,9 +74,10 @@ export async function syncPeerEvents(env,peer,fetcher=fetch){
  const page=JSON.parse(raw);
  if(!Array.isArray(page.events)||page.events.length>50||typeof page.hasMore!=='boolean')throw Error('Invalid event page');
  let cursor=after;const normalized=[];
- for(const e of page.events){const event=cleanEvent(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
+ for(const e of page.events){const event=(catalog?cleanCatalogEvent:cleanEvent)(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
  if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))throw Error('Invalid next cursor');
- if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO booking_event_inbox(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) DO NOTHING').bind(scope,peer,event.sequence,JSON.stringify(event))));
+ const conflict=catalog?'DO UPDATE SET payload=excluded.payload':'DO NOTHING';
+ if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) '+conflict).bind(scope,peer,event.sequence,JSON.stringify(event))));
  return {status:'ok',received:normalized.length,nextCursor:cursor,hasMore:page.hasMore};
 }
 export async function syncBookingEvents(env){
@@ -87,4 +99,14 @@ export async function catalogEventFeed(req,env){
  const rows=(await env.DB.prepare('SELECT * FROM catalog_event_outbox WHERE sequence>? ORDER BY sequence LIMIT ?').bind(after,limit+1).all()).results;
  const events=rows.slice(0,limit).map(r=>({eventId:'hotel:catalog:'+r.sequence,sequence:r.sequence,provider:'hotel',type:r.event_type,resourceId:r.resource_id,priceChanged:!!r.price_changed,capacityChanged:!!r.capacity_changed,occurredAt:r.occurred_at}));
  return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
+}
+
+export async function syncCatalogEvents(env){
+ const peers={};
+ for(const peer of ['transport','wisata']){try{peers[peer]=await syncPeerCatalog(env,peer);}catch{peers[peer]={status:'unavailable'};}}
+ return {peers};
+}
+export async function listCatalogEvents(env){
+ const rows=(await env.DB.prepare('SELECT payload FROM catalog_event_inbox WHERE scope=? ORDER BY received_at DESC,provider,sequence DESC LIMIT 100').bind(env.BOOKING_EVENT_SCOPE||'').all()).results;
+ return {events:rows.map(row=>JSON.parse(row.payload))};
 }
