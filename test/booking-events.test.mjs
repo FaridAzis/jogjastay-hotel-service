@@ -30,3 +30,20 @@ test('hotel booking outbox is transactional, scoped, paginated and excludes PII'
  assert.equal((await feed('','')).status,401);assert.equal((await feed('?after=-1')).status,400);
  assert.equal((await feed('?limit=101')).status,400);
 });
+
+import {syncPeerEvents,listBookingEvents} from '../src/booking-events.mjs';
+test('Hotel receives peer events with scoped cursor, replay safety and no inventory mutation',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ const d1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const env={DB:d1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_TRANSPORT_TOKEN:'local-event-fixture-only-transport-123456789'};
+ const event={eventId:'transport:1',sequence:1,provider:'transport',type:'booking.created',resourceId:'MOTOR-QA',visitDate:'2027-01-01',endDate:'2027-01-02',quantity:1,status:'recorded',occurredAt:'2026-11-29T06:00:00.000Z',customerName:'Do not store'};
+ const first=await syncPeerEvents(env,'transport',async(url,init)=>{assert.equal(new URL(url).origin,'https://jogjatrans-interop-02.jogjawisata.workers.dev');assert.equal(init.redirect,'error');return Response.json({events:[event],nextCursor:1,hasMore:false});});
+ assert.equal(first.nextCursor,1);
+ const repeat=await syncPeerEvents(env,'transport',async url=>{assert.equal(new URL(url).searchParams.get('after'),'1');return Response.json({events:[],nextCursor:1,hasMore:false});});
+ assert.equal(repeat.received,0);
+ await assert.rejects(syncPeerEvents(env,'transport',async()=>Response.json({events:[{...event,eventId:'wisata:2',sequence:2}],nextCursor:2,hasMore:false})));
+ const inbox=await listBookingEvents(env);assert.equal(inbox.events.length,1);assert.ok(!JSON.stringify(inbox).includes('Do not store'));
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
+ assert.equal((await listBookingEvents({...env,BOOKING_EVENT_SCOPE:'production'})).events.length,0);
+});

@@ -27,3 +27,53 @@ export async function bookingEventFeed(req,env){
  const events=rows.slice(0,limit).map(r=>({eventId:'hotel:'+r.sequence,sequence:r.sequence,provider:'hotel',type:r.event_type,resourceId:r.resource_id,visitDate:r.visit_date,endDate:r.end_date,quantity:r.quantity,status:r.status,previousDate:r.previous_date,previousStatus:r.previous_status,paymentState:r.payment_state,occurredAt:r.occurred_at}));
  return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
 }
+
+const ORIGINS={
+ staging:{transport:'https://jogjatrans-interop-02.jogjawisata.workers.dev',wisata:'https://jogjawisata-interop-staging.vercel.app'},
+ production:{transport:'https://jogjatrans-service.jogjawisata.workers.dev',wisata:'https://jogjawisata-service.vercel.app'}
+};
+const states=new Set(['recorded','contacted','confirmed','checked_in','checked_out','cancelled','unpaid','paid','refunded','pending','PENDING','PAID','CANCELLED','EXPIRED','REFUNDED','RESCHEDULE_PENDING','PENDING_RESCHEDULE','RESCHEDULED']);
+function cleanEvent(e,peer,after){
+ if(!e||!Number.isSafeInteger(e.sequence)||e.sequence<=after||e.provider!==peer||e.eventId!==peer+':'+e.sequence||!['booking.created','booking.changed'].includes(e.type))throw Error('Invalid event identity');
+ if(typeof e.resourceId!=='string'||!(/^[A-Za-z0-9_.:-]{1,128}$/).test(e.resourceId)||!Number.isInteger(e.quantity)||e.quantity<1||e.quantity>10000)throw Error('Invalid resource');
+ const clean={eventId:e.eventId,sequence:e.sequence,provider:peer,type:e.type,resourceId:e.resourceId,quantity:e.quantity};
+ for(const key of ['visitDate','endDate','previousDate']){
+  const value=e[key];if(value==null&&key!=='visitDate')continue;
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value))||new Date(value).toISOString().slice(0,10)!==value)throw Error('Invalid event date');
+  clean[key]=value;
+ }
+ for(const key of ['status','previousStatus','paymentState']){
+  const value=e[key];if(value==null&&key!=='status')continue;
+  if(!states.has(value))throw Error('Invalid event state');clean[key]=value;
+ }
+ if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt)))throw Error('Invalid event timestamp');
+ clean.occurredAt=e.occurredAt;return clean;
+}
+export async function syncPeerEvents(env,peer,fetcher=fetch){
+ const scope=env.BOOKING_EVENT_SCOPE,origin=ORIGINS[scope]?.[peer],token=env['BOOKING_EVENT_'+peer.toUpperCase()+'_TOKEN'];
+ if(!origin||typeof token!=='string'||token.length<32||token.length>256||/\s/.test(token))return {status:'disabled'};
+ const db=env.DB;
+ const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM booking_event_inbox WHERE scope=? AND provider=?').bind(scope,peer).first();
+ const after=result.cursor;
+ const response=await fetcher(origin+'/api/v1/interop/booking-events?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});
+ if(response.status!==200)throw Error('Peer unavailable');
+ const reader=response.body?.getReader();if(!reader)throw Error('Empty event page');
+ const decoder=new TextDecoder();let raw='',size=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>128000)throw Error('Event page exceeds limit');raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
+ const page=JSON.parse(raw);
+ if(!Array.isArray(page.events)||page.events.length>50||typeof page.hasMore!=='boolean')throw Error('Invalid event page');
+ let cursor=after;const normalized=[];
+ for(const e of page.events){const event=cleanEvent(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
+ if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))throw Error('Invalid next cursor');
+ if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO booking_event_inbox(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) DO NOTHING').bind(scope,peer,event.sequence,JSON.stringify(event))));
+ return {status:'ok',received:normalized.length,nextCursor:cursor,hasMore:page.hasMore};
+}
+export async function syncBookingEvents(env){
+ const peers={};
+ for(const peer of ['transport','wisata']){try{peers[peer]=await syncPeerEvents(env,peer);}catch{peers[peer]={status:'unavailable'};}}
+ return {peers};
+}
+export async function listBookingEvents(env){
+ const rows=(await env.DB.prepare('SELECT payload FROM booking_event_inbox WHERE scope=? ORDER BY received_at DESC,provider,sequence DESC LIMIT 100').bind(env.BOOKING_EVENT_SCOPE||'').all()).results;
+ return {events:rows.map(row=>JSON.parse(row.payload))};
+}

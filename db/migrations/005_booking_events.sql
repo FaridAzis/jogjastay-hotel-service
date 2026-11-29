@@ -17,3 +17,8 @@ BEGIN
  INSERT INTO booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_date,previous_status,payment_state,occurred_at)
  VALUES('booking.changed',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,NEW.status,OLD.check_in_date,OLD.status,NEW.payment_status,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 END;
+
+CREATE TABLE IF NOT EXISTS booking_event_inbox (
+ scope TEXT NOT NULL, provider TEXT NOT NULL, sequence INTEGER NOT NULL, payload TEXT NOT NULL,
+ received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(scope,provider,sequence)
+);

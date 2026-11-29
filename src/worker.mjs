@@ -1,4 +1,4 @@
-import {bookingEventFeed} from './booking-events.mjs';
+import {bookingEventFeed,syncBookingEvents,listBookingEvents} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
@@ -429,6 +429,8 @@ async function userList(db){return (await all(db,'SELECT * FROM users ORDER BY r
 async function clientList(db){const rows=await all(db,'SELECT * FROM api_clients ORDER BY id');return Promise.all(rows.map(async r=>({...clientPublic(r),bookings:(await one(db,'SELECT COUNT(*) n FROM bookings WHERE source=?',r.name)).n})));}
 async function handleAdmin(req,env,ctx,method,path,q,user){
   needStaff(user);const db=env.DB,actor=user.username;
+  if(method==='GET'&&path==='/booking-events')return json(await listBookingEvents(env));
+  if(method==='POST'&&path==='/booking-events/sync')return json(await syncBookingEvents(env));
   if(method==='GET'&&path==='/stats')return json(await adminStats(db));
   if(method==='GET'&&path==='/activity')return json(await getActivity(db,q.get('target'),q.get('limit')));
   if(method==='GET'&&path==='/bookings')return json(await searchBookings(db,q));
