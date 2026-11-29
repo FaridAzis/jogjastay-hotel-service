@@ -41,7 +41,7 @@ flowchart LR
     I --> W
 ```
 
-JogjaStay, [JogjaTrans](https://jogjatrans-service.jogjawisata.workers.dev), dan [Wisata Jogja](https://wisata-jogja-ten.vercel.app) memiliki proses bisnis serta basis data masing-masing. Katalog mitra dibaca melalui API. Koneksi Hotel ke Transport menggunakan HTTP Service Binding `TRANSPORT_SERVICE` pada Cloudflare; koneksi sebaliknya menggunakan `HOTEL_SERVICE` pada JogjaTrans.
+JogjaStay, [JogjaTrans](https://jogjatrans-service.jogjawisata.workers.dev), dan [Wisata Jogja](https://jogjawisata-service.vercel.app) memiliki proses bisnis serta basis data masing-masing. Katalog mitra dibaca melalui API. Koneksi Hotel ke Transport menggunakan HTTP Service Binding `TRANSPORT_SERVICE` pada Cloudflare; koneksi sebaliknya menggunakan `HOTEL_SERVICE` pada JogjaTrans.
 
 **Koreografi:** sebelum atau sesudah memesan kamar, pelanggan dapat memilih layanan tambahan. Setelah kamar tercatat, satu kendaraan dan maksimal tiga destinasi dapat disimpan serta dibuka kembali melalui Cek Reservasi. Tautan membawa ID layanan dan konteks tanggal ke penyedia. Pilihan tersebut tidak membuat reservasi atau pembayaran di aplikasi mitra.
 
