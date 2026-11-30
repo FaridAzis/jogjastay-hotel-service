@@ -592,3 +592,16 @@ test('canonical event capability requires dedicated reader and ready journal',as
  f.db.exec('DROP TABLE canonical_booking_event_outbox');
  assert.equal((await f.call('/interop/capabilities')).data.bookingEvents,undefined);
 });
+
+
+test('30 concurrent partner holds cannot oversell the last room',async t=>{
+ const f=fixture(t),offer=(await f.list(60,62)).data.offers[0];
+ assert.equal(offer.remaining,1);
+ const responses=await Promise.all(Array.from({length:30},()=>f.hold(f.body(offer))));
+ const winners=responses.filter(x=>x.status===201);
+ assert.equal(winners.length,1);
+ assert.equal(responses.filter(x=>x.status===409&&x.data.code==='NOT_AVAILABLE').length,29);
+ assert.equal((await f.list(60,62)).data.offers.length,0);
+ assert.equal((await f.call('/interop/holds/'+winners[0].data.holdId+'/release',{method:'POST',idem:key()})).status,200);
+ assert.equal((await f.list(60,62)).data.offers[0].remaining,1);
+});
