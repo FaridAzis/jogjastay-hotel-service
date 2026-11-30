@@ -153,3 +153,27 @@ test('scheduled event sync is opt-in, persists backoff, and recovers without adv
  assert.equal(eventSyncDelay(10),900000);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
 });
+
+test('canonical hold journal distinguishes release, expiry, confirm and partial refund atomically',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+ db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ db.exec(readFileSync(new URL('../db/seed.sql',import.meta.url),'utf8'));
+ const room=db.prepare('SELECT id,hotel_id FROM rooms LIMIT 1').get();
+ db.prepare("INSERT INTO api_clients(name,token_hash,token_prefix) VALUES('fixture','fixture-hash','fixture')").run();
+ const partner=db.prepare("SELECT id FROM api_clients WHERE name='fixture'").get().id;
+ const hold=(id)=>db.prepare("INSERT INTO lodging_holds(id,partner_id,idempotency_key,fingerprint,external_ref,offer_id,hotel_id,room_id,check_in_date,check_out_date,total_price,state,expires_at,booking_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,'awaiting_payment',?,?)").run(id,partner,id,'fp',id,'offer',room.hotel_id,room.id,'2027-01-01','2027-01-03',100,9999999999999,id+'-booking');
+ const cancel=()=>db.prepare("INSERT INTO lodging_cancellations(partner_id,idem_key,hold_id,fingerprint,refund_amount,payment_state,created_at) VALUES(?,?,?,?,?,?,?)").run(partner,'cancel','confirm','fp',50,'partially_refunded','2026-11-30');
+ const events=()=>db.prepare('SELECT status,previous_status,payment_state FROM canonical_booking_event_outbox ORDER BY sequence').all().map(x=>[x.status,x.previous_status,x.payment_state]);
+ db.exec('BEGIN');hold('rolled-back');db.exec('ROLLBACK');assert.deepEqual(events(),[]);
+ for(const id of ['release','expire','confirm'])hold(id);
+ const update=db.prepare('UPDATE lodging_holds SET state=? WHERE id=?');
+ update.run('cancelled','release');update.run('expired','expire');update.run('reserved','confirm');update.run('reserved','confirm');
+ db.exec('BEGIN');cancel();db.exec('ROLLBACK');assert.equal(events().length,6);
+ cancel();update.run('cancelled','confirm');
+ assert.deepEqual(events(),[
+ ['awaiting_payment',null,'unpaid'],['awaiting_payment',null,'unpaid'],['awaiting_payment',null,'unpaid'],
+ ['released','awaiting_payment','unpaid'],['expired','awaiting_payment','unpaid'],['reserved','awaiting_payment','unpaid'],
+ ['cancelled','reserved','partially_refunded']]);
+ }finally{db.close();}
+});
