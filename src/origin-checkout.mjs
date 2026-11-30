@@ -14,8 +14,11 @@ const load=(db,id)=>one(db,'SELECT * FROM hotel_origin_orders WHERE booking_id=?
 const lines=(db,id)=>all(db,'SELECT * FROM hotel_origin_items WHERE booking_id=? ORDER BY provider,item_id',id);
 const ready=env=>env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true';
 const rejected=e=>e instanceof ApiError&&[400,409,422].includes(e.status)&&['INVALID_OFFER','NOT_AVAILABLE','INVALID_CUSTOMER','INVALID_QUANTITY','CONSENT_REQUIRED','HOLD_EXPIRED','HOLD_RELEASED','INVALID_PAYMENT'].includes(e.code);
-const ref=item=>'JSB-'+item.item_id;
-const key=(action,item)=>action+'-'+item.item_id;
+const canonicalLineId=x=>typeof x==='string'&&/^STY-[A-Za-z0-9-]{4,52}-L[1-9]$/.test(x);
+export function correlationId(id){const value='STY-'+id;if(!/^[A-Za-z0-9-]{8,56}$/.test(value))fail(400,'INVALID_CORRELATION_ID','Kode reservasi tidak memenuhi format interoperabilitas.');return value;}
+const actions={hold:'HOLD',confirm:'CONF',release:'REL',cancel:'CANC'};
+const ref=item=>canonicalLineId(item.item_id)?item.item_id:'JSB-'+item.item_id;
+const key=(action,item)=>canonicalLineId(item.item_id)?item.item_id+'-'+actions[action]:action+'-'+item.item_id;
 const blocked= "NOT EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=bookings.id)";
 export {blocked as noOriginBasket};
 export async function hasOriginBasket(db,id){return !!await load(db,id);}
@@ -70,7 +73,7 @@ export async function originStatus(env,id){
  const canonical={orderStatus,paymentState:payment,settlementState:reversed>0?'reversed':r.payment_state==='paid'&&r.total===allocated+refundedTotal?'allocated':null,
  cancellationState:primary?.state==='done'?'done':primary||cancelled.some(c=>!['done','rejected'].includes(c.state))?'requested':cancelled.some(c=>c.state==='done')?'done':cancelled.length?'rejected':'none',
  refundState:status==='CANCEL_PENDING'?'pending':refundedTotal>0?'done':'none'};
- return {status,orderStatus,order:{id,simulation:true,canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
+ return {status,orderStatus,order:{id,simulation:true,...(r.reference.startsWith('PAY-STY-')?{correlationId:r.reference.slice(4)}:{}),canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
 }
 async function change(db,id,i,owner,fields){
  const a=Object.entries(fields);
@@ -106,9 +109,10 @@ export async function originCheckout(env,b,input){
  if(['transport','wisata'].some(p=>x.addons.filter(i=>i.provider===p).length>3))fail(400,'INVALID_BASKET','Maksimal tiga layanan tambahan per jenis.');
  if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
  const clients={};for(const p of new Set(x.addons.map(i=>i.provider)))clients[p]=await api(env,p);
- const reference='PAY-'+(await hash('hotel-origin:'+id)).slice(0,48);
+ const canonical=env.INTEROP_CORRELATION_ENABLED==='true'?correlationId(id):null;
+ const reference=canonical?'PAY-'+canonical:'PAY-'+(await hash('hotel-origin:'+id)).slice(0,48);
  const total=b.total_price+x.addons.reduce((n,i)=>n+i.expectedTotalPrice,0);
- const prepared=await Promise.all(x.addons.map(async i=>({...i,item_id:(await hash(id+':'+i.provider+':'+i.offerId)).slice(0,40)})));
+ const prepared=await Promise.all(x.addons.map(async (i,index)=>({...i,item_id:canonical?canonical+'-L'+(index+1):(await hash(id+':'+i.provider+':'+i.offerId)).slice(0,40)})));
  const batch=[stmt(db,`INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,reference,method,room_total,total,owner,updated_ms)
  SELECT id,?,'PREPARING',?,?,?,?,?,? FROM bookings WHERE id=? AND source='website' AND status='confirmed' AND payment_status='unpaid' AND total_price=?
  AND NOT EXISTS(SELECT 1 FROM booking_interop_groups WHERE hotel_booking_id=bookings.id)

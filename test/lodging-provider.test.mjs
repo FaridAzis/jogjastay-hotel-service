@@ -436,3 +436,17 @@ test('automatic hotel recovery deadline escalates without guessing refund or pay
  assert.equal(f.calls.length,before);
  assert.equal(db.prepare('SELECT payment_state FROM hotel_origin_orders WHERE booking_id=?').get(id).payment_state,'paid');
 });
+
+
+test('new opt-in origin correlation and payment reference survive replay without changing legacy orders',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-CORRELATION-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ f.env.INTEROP_CORRELATION_ENABLED='true';
+ const {originCheckout,originStatus}=await import('../src/origin-checkout.mjs');
+ const b=db.prepare('SELECT * FROM bookings WHERE id=?').get(id),input={consent:true,method:'qris',addons:f.picks};
+ const view=await originCheckout(f.env,b,input);
+ assert.equal(view.status,'CONFIRMED');assert.equal(view.order.correlationId,'STY-'+id);assert.equal(view.order.paymentReference,'PAY-STY-'+id);
+ assert.deepEqual([...f.holds.values()].map(h=>h.externalRef).sort(),[1,2,3].map(n=>'STY-'+id+'-L'+n));
+ f.env.INTEROP_CORRELATION_ENABLED='false';
+ assert.deepEqual(await originCheckout(f.env,b,input),view);assert.deepEqual(await originStatus(f.env,id),view);
+});
