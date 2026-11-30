@@ -10,6 +10,7 @@ on:
       - 'src/booking-events.mjs'
       - 'test/booking-events.test.mjs'
       - 'db/schema.sql'
+      - 'tools/verify-migration-local.py'
       - 'db/migrations/015_origin_recovery.sql'
       - 'db/migrations/016_lodging_cancel_wire.sql'
       - 'db/migrations/017_interop_log.sql'
@@ -50,6 +51,8 @@ jobs:
           persist-credentials: false
       - name: Install isolated canonical checker dependencies
         run: npm ci --prefix qa-canonical/tools --no-audit --no-fund
+      - name: Verify ordered migration chain on disposable SQLite
+        run: python3 tools/verify-migration-local.py
       - name: Test exact opt-in and existing local tests
         run: |
           node --test test/webhook-flag.test.mjs
