@@ -177,3 +177,16 @@ test('canonical hold journal distinguishes release, expiry, confirm and partial 
  ['cancelled','reserved','partially_refunded']]);
  }finally{db.close();}
 });
+
+test('canonical feed preserves old cursor, emits version 1 and fails closed after disable',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ db.exec("INSERT INTO canonical_booking_event_outbox(event_type,resource_id,visit_date,quantity,status,payment_state,occurred_at) VALUES('booking.created','QA','2027-01-01',1,'awaiting_payment','unpaid','2026-11-30T00:00:00.000Z')");
+ const token='local-canonical-event-test-credential-123456789';
+ const env={BOOKING_EVENT_FEED_KEYS:'transport:'+token,DB:{prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),all:async()=>({results:db.prepare(sql).all(...args)})}}}}}};
+ const feed=async(after=0)=>worker.fetch(new Request('https://hotel.example/api/v1/interop/booking-events?after='+after,{headers:{Authorization:'Bearer '+token}}),env,{});
+ assert.deepEqual((await (await feed()).json()).events,[]);
+ env.BOOKING_EVENT_CANONICAL_ENABLED='true';
+ const page=await (await feed(20)).json();assert.equal(page.events[0].schemaVersion,'1');assert.equal(page.events[0].status,'awaiting_payment');assert.equal(page.nextCursor,1000000000001);
+ assert.deepEqual((await (await feed(page.nextCursor)).json()).events,[]);
+ env.BOOKING_EVENT_CANONICAL_ENABLED='false';assert.equal((await feed(page.nextCursor)).status,503);
+});

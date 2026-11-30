@@ -23,6 +23,19 @@ export async function bookingEventFeed(req,env){
  const after=Number(a),limit=Number(l);
  if(!/^\d+$/.test(a)||!/^\d+$/.test(l)||!Number.isSafeInteger(after)||after<0||!Number.isInteger(limit)||limit<1||limit>100)
   return json({code:'INVALID_CURSOR',message:'Invalid event cursor or page size'},400);
+ // Reserve a distinct sequence band so a legacy cursor cannot skip new canonical events.
+ const canonical=env.BOOKING_EVENT_CANONICAL_ENABLED==='true',base=1000000000000;
+ if(canonical){
+  try{
+   const old=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS n FROM booking_event_outbox').bind().first();
+   if(old.n>=base)return json({code:'INTEROP_NOT_CONFIGURED',message:'Legacy cursor band exhausted'},503);
+   const rows=(await env.DB.prepare('SELECT * FROM canonical_booking_event_outbox WHERE sequence>? ORDER BY sequence LIMIT ?').bind(Math.max(0,after-base),limit+1).all()).results;
+   if(rows.some(r=>!Number.isSafeInteger(base+r.sequence)))return json({code:'INTEROP_NOT_CONFIGURED',message:'Canonical cursor exhausted'},503);
+   const events=rows.slice(0,limit).map(r=>({eventId:'hotel:'+(base+r.sequence),sequence:base+r.sequence,provider:'hotel',type:r.event_type,schemaVersion:'1',resourceId:r.resource_id,visitDate:r.visit_date,endDate:r.end_date,quantity:r.quantity,status:r.status,previousDate:r.previous_date,previousStatus:r.previous_status,paymentState:r.payment_state,occurredAt:r.occurred_at}));
+   return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
+  }catch{return json({code:'INTEROP_NOT_CONFIGURED',message:'Canonical event journal unavailable'},503);}
+ }
+ if(after>=base)return json({code:'INTEROP_NOT_CONFIGURED',message:'Canonical feed is disabled'},503);
  const rows=(await env.DB.prepare('SELECT * FROM booking_event_outbox WHERE sequence>? ORDER BY sequence LIMIT ?').bind(after,limit+1).all()).results;
  const events=rows.slice(0,limit).map(r=>({eventId:'hotel:'+r.sequence,sequence:r.sequence,provider:'hotel',type:r.event_type,resourceId:r.resource_id,visitDate:r.visit_date,endDate:r.end_date,quantity:r.quantity,status:r.status,previousDate:r.previous_date,previousStatus:r.previous_status,paymentState:r.payment_state,occurredAt:r.occurred_at}));
  return json({events,nextCursor:events.at(-1)?.sequence??after,hasMore:rows.length>limit});
