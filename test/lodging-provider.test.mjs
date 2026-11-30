@@ -329,7 +329,7 @@ test('partner cancellation journals legacy and paid refunds, replays and restore
     assert.equal((await f.call(path+'/cancel',{...cancel,idem:key()})).data.code,'CANCEL_NOT_ALLOWED');
     assert.equal((await f.call(path+'/cancel',{...cancel,body:{...cancel.body,refund:{method:'simulated',reference:key()}}})).data.code,'IDEMPOTENCY_CONFLICT');
     const snapshot=(await f.call(path)).data;
-    assert.equal(snapshot.reservationState,'cancelled');assert.equal(snapshot.paymentState,expected.paymentState);
+    assert.equal(snapshot.reservationState,'cancelled');assert.equal(snapshot.paymentState,expected.paymentState);assert.equal(snapshot.refundAmount,expected.refundAmount);
     assert.equal(snapshot.voucher,undefined);assert.equal(snapshot.payment,undefined);
     assert.equal((await f.list(start,start+2)).data.offers[0].remaining,1);
     assert.equal((await f.call(path+'/confirm',confirm)).status,409);

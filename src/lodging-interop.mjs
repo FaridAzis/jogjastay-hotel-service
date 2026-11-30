@@ -80,6 +80,10 @@ async function snapshot(db,h) {
     if(!receipt||receipt.amount!==h.total_price||h.paid_amount!==h.total_price)fail(503,'PAYMENT_PROOF_UNAVAILABLE','Bukti pembayaran tidak konsisten.');
     out.payment={method:'simulated',reference:receipt.reference,amount:receipt.amount};
   }
+  if(state==='cancelled'&&await cancellationReady({DB:db})){
+    const journal=await db.prepare('SELECT refund_amount,payment_state FROM lodging_cancellations WHERE hold_id=?').bind(h.id).first();
+    if(journal){out.paymentState=journal.payment_state;out.refundAmount=journal.refund_amount;}
+  }
   return out;
 }
 function textField(v,max) {return typeof v==='string'&&v.length<=max&&v.trim().length>0;}
