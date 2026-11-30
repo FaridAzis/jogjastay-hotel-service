@@ -7,7 +7,7 @@ async function authorized(req,env){
  for(const item of String(env.BOOKING_EVENT_FEED_KEYS||'').split(',')){
   if(!item.trim())continue;
   const [peer,...parts]=item.trim().split(':'),key=parts.join(':').trim();
-  if(!['transport','wisata'].includes(peer)||keys.has(peer)||key.length<32||key.length>256)return false;
+  if(!['transport','wisata','itinerary'].includes(peer)||keys.has(peer)||key.length<32||key.length>256)return false;
   keys.set(peer,key);
  }
  if(new Set(keys.values()).size!==keys.size)return false;
@@ -150,7 +150,7 @@ export async function scheduledBookingEvents(env,{clock=Date.now,fetcher=fetch}=
   const state=ok?(result.hasMore?'lagging':'current'):'failed';
   await db.prepare(`UPDATE booking_event_sync_state SET failures=?,next_attempt_ms=?,lease_id=NULL,
    last_success_ms=CASE WHEN ? THEN ? ELSE last_success_ms END,sync_state=?
-   WHERE scope=? AND provider=? AND lease_id=?`).bind(failures,finished+eventSyncDelay(failures),ok?1:0,finished,state,scope,peer,lease).run();
+   WHERE scope=? AND provider=? AND lease_id=?`).bind(failures,ok?(Math.floor(at/120000)+1)*120000:finished+eventSyncDelay(failures),ok?1:0,finished,state,scope,peer,lease).run();
   peers[peer]={...result,syncState:state};
  }
  return {status:'ok',peers};

@@ -29,6 +29,11 @@ test('hotel booking outbox is transactional, scoped, paginated and excludes PII'
  assert.equal((await feed('?after='+page.nextCursor)).data.events.length,2);
  assert.equal((await feed('','')).status,401);assert.equal((await feed('?after=-1')).status,400);
  assert.equal((await feed('?limit=101')).status,400);
+ const trip='local-itinerary-event-test-key-123456789';
+ env.BOOKING_EVENT_FEED_KEYS='transport:'+key+',itinerary:'+trip;
+ assert.equal((await feed('',trip)).status,200);
+ env.BOOKING_EVENT_FEED_KEYS='transport:'+key+',itinerary:'+key;
+ assert.equal((await feed('',key)).status,401);
 });
 
 import {syncPeerEvents,listBookingEvents} from '../src/booking-events.mjs';
@@ -144,7 +149,7 @@ test('scheduled event sync is opt-in, persists backoff, and recovers without adv
  assert.equal(calls,1);assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
  now+=eventSyncDelay(1);fail=false;
  assert.equal((await scheduledBookingEvents(env,options)).peers.transport.syncState,'current');
- const row=db.prepare('SELECT * FROM booking_event_sync_state').get();assert.equal(row.failures,0);assert.equal(row.last_success_ms,now);assert.equal(row.next_attempt_ms,now+120000);
+ const row=db.prepare('SELECT * FROM booking_event_sync_state').get();assert.equal(row.failures,0);assert.equal(row.last_success_ms,now);assert.equal(row.next_attempt_ms,(Math.floor(now/120000)+1)*120000);
  assert.equal(eventSyncDelay(10),900000);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
 });
