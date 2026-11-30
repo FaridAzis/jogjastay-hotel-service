@@ -153,6 +153,7 @@ async function cancellationReady(env){
   try{await env.DB.prepare('SELECT hold_id FROM lodging_cancellations LIMIT 1').bind().first();return true;}
   catch{return false;}
 }
+async function cancelWireReady(db){try{await db.prepare('SELECT hold_id FROM lodging_cancel_wire LIMIT 1').bind().first();return true;}catch{return false;}}
 async function cancelWireState(db,row){
  if(row.payment_state!=='not_applicable')return row.payment_state;
  try{return (await db.prepare('SELECT payment_state FROM lodging_cancel_wire WHERE hold_id=?').bind(row.hold_id).first())?.payment_state||row.payment_state;}catch{return row.payment_state;}
@@ -174,7 +175,7 @@ async function cancelHold(env,partner,id,req,readBody,old){
     return json({reservationState:'cancelled',paymentState:await cancelWireState(db,row),refundAmount:row.refund_amount});
   };
   const prior=await lookup();if(prior)return replay(prior);
-  try{await db.prepare('SELECT hold_id FROM lodging_cancel_wire LIMIT 1').bind().first();}catch{fail(503,'INTEROP_NOT_CONFIGURED','Migrasi wire pembatalan belum tersedia.');}
+  if(!await cancelWireReady(db))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi wire pembatalan belum tersedia.');
   if(env.INTEROP_CANCEL_ENABLED!=='true')fail(503,'INTEROP_NOT_CONFIGURED','Pembatalan mitra belum diaktifkan.');
   const policy=cancellation({...old,status:old.booking_status});
   if(old.state!=='reserved'||!policy.allowed)fail(409,'CANCEL_NOT_ALLOWED','Reservasi tidak dapat dibatalkan.');
@@ -283,7 +284,7 @@ export async function handleLodging(req,env,partner,path,readBody) {
     const pay=await paymentEnabled(env);
     return json({contract:'0.2.0',provider:'hotel',entityTypes:['lodging'],holds:true,durableStorage:true,holdTtlMinutes:15,
       endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:pay,paymentMode:pay?'simulated':'none',
-      ...(env.INTEROP_CANCEL_ENABLED==='true'&&await cancellationReady(env)?{cancelSupported:true}:{})});
+      ...(env.INTEROP_CANCEL_ENABLED==='true'&&await cancellationReady(env)&&await cancelWireReady(env.DB)?{cancelSupported:true}:{})});
   }
   if(route==='offers'&&req.method==='GET')return offers(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY));
   if(route==='holds'&&!id&&req.method==='POST'){

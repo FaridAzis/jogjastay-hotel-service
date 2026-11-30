@@ -34,3 +34,6 @@ Sumber implementasi adalah `src/lodging-interop.mjs`, `src/origin-checkout.mjs`,
 ## Candidate runtime projection
 
 Origin responses preserve legacy fields and add orderStatus, order.canonical and addons[].canonical. Unknown reservation/payment evidence remains null; pending cancellation is not success. The revision endpoint exposes scoped syncState and timestamps when enabled; four-minute freshness is a conservative candidate threshold, not measured SLA. Approval and staging evidence remain mandatory. Primary and per-line cancellation journals now exist behind disabled-by-default flags.
+
+### Cancellation receipt wire compatibility
+Install `db/migrations/016_lodging_cancel_wire.sql` before enabling cancellation. New unpaid legacy cancellations expose `unpaid` with zero refund; existing historical cancellation journal results are not rewritten. The canonical journal continues to classify no-payment cancellation as `not_applicable`. Original simulated receipt (including persisted timestamp) and recorded refund amount remain visible in scoped cancelled hold GET; voucher is removed. Advertising cancelSupported requires the wire migration. No activation or contract version change is implied.

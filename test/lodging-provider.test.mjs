@@ -462,3 +462,12 @@ test('traceparent parsing rejects invalid and all-zero identifiers',async()=>{
  assert.equal(parseTraceparent('ff-'+'1'.repeat(32)+'-'+'1'.repeat(16)+'-01'),null);
  assert.deepEqual(parseTraceparent('00-'+'1'.repeat(32)+'-'+'2'.repeat(16)+'-01'),{traceId:'1'.repeat(32),flags:'01'});
 });
+
+test('cancelSupported is not advertised before the cancellation wire migration',async t=>{
+ const f=fixture(t);f.env.INTEROP_CANCEL_ENABLED='true';
+ f.db.exec('DROP TRIGGER lodging_cancel_wire_v1; DROP TABLE lodging_cancel_wire;');
+ assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,undefined);
+ f.db.exec(sql('migrations/016_lodging_cancel_wire.sql'));
+ f.db.exec(sql('migrations/016_lodging_cancel_wire.sql'));
+ assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,true);
+});
