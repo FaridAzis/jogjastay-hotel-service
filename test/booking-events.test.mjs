@@ -44,6 +44,14 @@ test('Hotel receives peer events with scoped cursor, replay safety and no invent
  assert.equal(repeat.received,0);
  await assert.rejects(syncPeerEvents(env,'transport',async()=>Response.json({events:[{...event,eventId:'wisata:2',sequence:2}],nextCursor:2,hasMore:false})));
  const inbox=await listBookingEvents(env);assert.equal(inbox.events.length,1);assert.ok(!JSON.stringify(inbox).includes('Do not store'));
+ const canonical={...event,sequence:2,eventId:'transport:2',schemaVersion:'1',type:'booking.changed',status:'cancelled',previousStatus:'reserved',paymentState:'partially_refunded'};
+ await syncPeerEvents(env,'transport',async()=>Response.json({events:[canonical],nextCursor:2,hasMore:false}));
+ const stored=await listBookingEvents(env);
+ assert.ok(stored.events.some(e=>e.schemaVersion==='1'&&e.paymentState==='partially_refunded'));
+ for(const bad of [{schemaVersion:'2'},{status:'confirmed'},{paymentState:'reserved'}]){
+  await assert.rejects(syncPeerEvents(env,'transport',async()=>Response.json({events:[{...canonical,sequence:3,eventId:'transport:3',...bad}],nextCursor:3,hasMore:false})));
+ }
+ await syncPeerEvents(env,'transport',async url=>{assert.equal(new URL(url).searchParams.get('after'),'2');return Response.json({events:[],nextCursor:2,hasMore:false});});
  assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
  assert.equal((await listBookingEvents({...env,BOOKING_EVENT_SCOPE:'production'})).events.length,0);
 });

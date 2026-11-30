@@ -33,10 +33,15 @@ const ORIGINS={
  production:{transport:'https://jogjatrans-service.jogjawisata.workers.dev',wisata:'https://jogjawisata-service.vercel.app'}
 };
 const states=new Set(['recorded','contacted','confirmed','checked_in','checked_out','cancelled','unpaid','paid','refunded','pending','PENDING','PAID','CANCELLED','EXPIRED','REFUNDED','RESCHEDULE_PENDING','PENDING_RESCHEDULE','RESCHEDULED']);
+const canonicalReservation=new Set(['awaiting_payment','reserved','released','expired','cancelled']);
+const canonicalPayment=new Set(['unpaid','paid','failed','refunded','partially_refunded','not_applicable']);
 function cleanEvent(e,peer,after){
  if(!e||!Number.isSafeInteger(e.sequence)||e.sequence<=after||e.provider!==peer||e.eventId!==peer+':'+e.sequence||!['booking.created','booking.changed'].includes(e.type))throw Error('Invalid event identity');
- if(typeof e.resourceId!=='string'||!(/^[A-Za-z0-9_.:-]{1,128}$/).test(e.resourceId)||!Number.isInteger(e.quantity)||e.quantity<1||e.quantity>10000)throw Error('Invalid resource');
+ const versioned=Object.hasOwn(e,'schemaVersion');
+ if(versioned&&e.schemaVersion!=='1')throw Error('Unsupported event schema');
+ if(typeof e.resourceId!=='string'||!(/^[A-Za-z0-9_.:-]{1,128}$/).test(e.resourceId)||!Number.isInteger(e.quantity)||e.quantity<1||e.quantity>(versioned?Number.MAX_SAFE_INTEGER:10000)||!Number.isSafeInteger(e.quantity))throw Error('Invalid resource');
  const clean={eventId:e.eventId,sequence:e.sequence,provider:peer,type:e.type,resourceId:e.resourceId,quantity:e.quantity};
+ if(versioned)clean.schemaVersion='1';
  for(const key of ['visitDate','endDate','previousDate']){
   const value=e[key];if(value==null&&key!=='visitDate')continue;
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value))||new Date(value).toISOString().slice(0,10)!==value)throw Error('Invalid event date');
@@ -44,7 +49,8 @@ function cleanEvent(e,peer,after){
  }
  for(const key of ['status','previousStatus','paymentState']){
   const value=e[key];if(value==null&&key!=='status')continue;
-  if(!states.has(value))throw Error('Invalid event state');clean[key]=value;
+  const allowed=versioned?(key==='paymentState'?canonicalPayment:canonicalReservation):states;
+  if(!allowed.has(value))throw Error('Invalid event state');clean[key]=value;
  }
  if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt)))throw Error('Invalid event timestamp');
  clean.occurredAt=e.occurredAt;return clean;
