@@ -371,7 +371,17 @@ test('whole hotel basket cancellation waits for all provider evidence and atomic
  const input={consent:true,cancelAll:true};
  const first=await cancelWholeOrigin(f.env,id,input,{client});assert.equal(first.status,'CANCEL_PENDING');assert.equal(posts,0);assert.equal(db.prepare('SELECT status FROM bookings WHERE id=?').get(id).status,'confirmed');
  supported=true;
- const done=await cancelWholeOrigin(f.env,id,input,{client});assert.equal(done.status,'CANCELLED');assert.equal(done.order.refundedTotal,250);assert.equal(done.order.allocatedTotal,150);assert.equal(done.order.pendingAllocation,0);
+ const done=await cancelWholeOrigin(f.env,id,input,{client});assert.equal(done.status,'CANCELLED');assert.equal(done.orderStatus,'cancelled');assert.equal(done.order.canonical.paymentState,'partially_refunded');assert.equal(done.addons[0].canonical.reservationState,'cancelled');assert.equal(done.addons[0].canonical.refundState,'done');assert.equal(done.order.refundedTotal,250);assert.equal(done.order.allocatedTotal,150);assert.equal(done.order.pendingAllocation,0);
  assert.equal(db.prepare('SELECT status FROM bookings WHERE id=?').get(id).status,'cancelled');
  assert.deepEqual(await cancelWholeOrigin(f.env,id,input,{client}),done);assert.equal(posts,1);
+});
+
+test('canonical order and sync evidence stay separate from uncertain outcomes',async()=>{
+ const {canonicalOrderStatus}=await import('../src/origin-checkout.mjs');
+ assert.equal(canonicalOrderStatus('PARTIAL',[{state:'CONFIRM_UNKNOWN'}]),'pending_confirmation');
+ assert.equal(canonicalOrderStatus('PARTIAL',[{state:'CONFIRM_FAILED'}]),'partially_fulfilled');
+ const {bookingSyncView}=await import('../src/booking-events.mjs');
+ const env={BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_SYNC_ENABLED:'true',DB:{prepare(){return {bind(scope){assert.equal(scope,'staging');return {all:async()=>({results:[{provider:'transport',sync_state:'current',last_success_ms:1000},{provider:'wisata',sync_state:'failed',last_success_ms:1000}]})}}}}}};
+ const result=await bookingSyncView(env,{clock:()=>300000});assert.equal(result.transport.syncState,'lagging');assert.equal(result.wisata.syncState,'failed');
+ assert.deepEqual(await bookingSyncView({...env,BOOKING_EVENT_SYNC_ENABLED:'false'}),{});
 });

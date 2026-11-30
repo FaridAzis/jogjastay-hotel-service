@@ -140,7 +140,7 @@ export async function catalogueRevisions(env){
   const row=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM catalog_event_inbox WHERE scope=? AND provider=?').bind(scope,peer).first();
   revisions[peer]=row.cursor;
  }
- return {enabled:true,revisions};
+ return {enabled:true,revisions,sync:await bookingSyncView(env)};
 }
 
 export function eventSyncDelay(failures){return Math.min(900000,120000*2**Math.min(failures,3));}
@@ -167,4 +167,13 @@ export async function scheduledBookingEvents(env,{clock=Date.now,fetcher=fetch}=
   peers[peer]={...result,syncState:state};
  }
  return {status:'ok',peers};
+}
+
+export async function bookingSyncView(env,{clock=Date.now}={}){
+ const scope=env.BOOKING_EVENT_SCOPE;
+ if(!['staging','production'].includes(scope)||env.BOOKING_EVENT_SYNC_ENABLED!=='true')return {};
+ try{
+  const rows=(await env.DB.prepare('SELECT provider,sync_state,last_attempt_ms,last_success_ms,next_attempt_ms FROM booking_event_sync_state WHERE scope=?').bind(scope).all()).results;
+  return Object.fromEntries(rows.map(r=>[r.provider,{syncState:r.sync_state==='current'&&clock()-(r.last_success_ms||0)>240000?'lagging':r.sync_state,lastAttemptMs:r.last_attempt_ms,lastSuccessMs:r.last_success_ms,nextAttemptMs:r.next_attempt_ms}]));
+ }catch{return {};}
 }

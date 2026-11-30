@@ -46,7 +46,7 @@ function terminalUnpaid(d,i){return exact(d,i)&&['cancelled','expired'].includes
 function proof(d,i,r){return exact(d,i)&&d.reservationState==='reserved'&&d.paymentState==='paid'&&d.payment?.method==='simulated'&&d.payment.reference===r.reference&&d.payment.amount===i.amount&&validId(d.voucher?.code);}
 const safeVoucher=d=>Object.fromEntries(Object.entries(d.voucher).filter(([k,v])=>['code','bookingId','vehicleId','roomId','hotelId','destinationName','visitDate','startDate','endDate','quantity'].includes(k)&&(typeof v==='string'&&v.length<=200||Number.isSafeInteger(v))));
 export async function originStatus(env,id){
- const r=await load(env.DB,id);if(!r)return {status:'NONE',order:null,addons:[]};
+ const r=await load(env.DB,id);if(!r)return {status:'NONE',orderStatus:'draft',order:null,addons:[]};
  const refunded=await all(env.DB,'SELECT item_id,amount,reference FROM hotel_origin_refunds WHERE booking_id=?',id);
  const refunds=new Map(refunded.map(v=>[v.item_id,v]));
  const items=(await lines(env.DB,id)).map(i=>({itemId:i.item_id,provider:i.provider,state:i.state,totalPrice:i.amount,voucher:i.state==='CONFIRMED'&&i.voucher?JSON.parse(i.voucher):null,paymentState:refunds.has(i.item_id)?'refunded':i.state==='CONFIRMED'?'paid':i.state==='CONFIRM_FAILED'?'unpaid':r.payment_state==='paid'?'unknown':'unpaid',errorCode:i.error_code||null,refund:refunds.has(i.item_id)?{amount:refunds.get(i.item_id).amount,reference:refunds.get(i.item_id).reference}:null,refundEligible:r.payment_state==='paid'&&!r.owner&&['PARTIAL','UNKNOWN'].includes(r.state)&&i.state==='CONFIRM_FAILED'&&!!i.hold_id&&!refunds.has(i.item_id)}));
@@ -63,8 +63,14 @@ export async function originStatus(env,id){
  const reversed=primaryRefund+cancelled.filter(c=>c.state==='done').reduce((n,c)=>n+c.refund_amount,0);
  const refundedTotal=refunded.reduce((n,i)=>n+i.amount,0)+reversed;
  const allocated=(r.payment_state==='paid'?r.room_total-primaryRefund:0)+items.filter(i=>['CONFIRMED','CANCELLED'].includes(i.state)).reduce((n,i)=>n+i.totalPrice-(i.settlementReversedAmount||0),0);
+ for(const i of items)i.canonical=canonicalLine(i,byItem.get(i.itemId));
  const status=primary?.state==='done'?'CANCELLED':primary?.state==='requested'?'CANCEL_PENDING':cancelled.some(c=>c.armed&&c.state==='pending_confirmation')?'CANCEL_PENDING':cancelled.some(c=>c.state==='done')?'PARTIALLY_FULFILLED':r.state;
- return {status,order:{id,simulation:true,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
+ const orderStatus=canonicalOrderStatus(status,items);
+ const payment=r.payment_state==='paid'&&refundedTotal>0?(refundedTotal===r.total?'refunded':'partially_refunded'):r.payment_state;
+ const canonical={orderStatus,paymentState:payment,settlementState:reversed>0?'reversed':r.payment_state==='paid'&&r.total===allocated+refundedTotal?'allocated':null,
+ cancellationState:primary?.state==='done'?'done':primary||cancelled.some(c=>!['done','rejected'].includes(c.state))?'requested':cancelled.some(c=>c.state==='done')?'done':cancelled.length?'rejected':'none',
+ refundState:status==='CANCEL_PENDING'?'pending':refundedTotal>0?'done':'none'};
+ return {status,orderStatus,order:{id,simulation:true,canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
 }
 async function change(db,id,i,owner,fields){
  const a=Object.entries(fields);
@@ -279,4 +285,23 @@ export async function cancelWholeOrigin(env,id,input,{client=cancellationClient}
  // Trigger guards all live evidence and atomically updates the booking.
  await run(db,"UPDATE hotel_origin_primary_cancellations SET state='done',refund_amount=?,payment_state=?,error_code=NULL WHERE booking_id=? AND state='requested'",amount,payment,id);
  return originStatus(env,id);
+}
+
+export function canonicalOrderStatus(state,items){
+ if(state==='CANCELLED')return 'cancelled';
+ if(state==='CANCEL_PENDING'||items.some(i=>['HOLD_UNKNOWN','HOLD_IN_FLIGHT','CONFIRM_UNKNOWN','CONFIRM_PENDING','RELEASE_UNKNOWN','RELEASE_PENDING','HELD'].includes(i.state))&&state!=='PREPARING')return 'pending_confirmation';
+ if(['PARTIAL','PARTIALLY_FULFILLED'].includes(state))return 'partially_fulfilled';
+ if(state==='CONFIRMED')return 'paid';
+ if(['NONE','REVIEW_REQUIRED'].includes(state))return 'draft';
+ if(state==='PREPARING')return 'awaiting_payment';
+ return 'pending_confirmation';
+}
+function canonicalLine(i,c){
+ const requested=!!c&&!['done','rejected'].includes(c.state);
+ const unresolved=!!(requested&&c.armed);
+ const payment=['unpaid','paid','failed','refunded','partially_refunded','not_applicable'].includes(i.paymentState)?i.paymentState:null;
+ return {reservationState:unresolved?null:i.state==='CANCELLED'?'cancelled':i.state==='CONFIRMED'?'reserved':i.state==='HELD'?'awaiting_payment':null,
+ paymentState:payment,settlementState:i.settlementState||(!unresolved&&i.state==='CONFIRMED'?'allocated':null),
+ cancellationState:c?.state==='done'?'done':c?.state==='rejected'?'rejected':requested?'requested':'none',
+ refundState:i.refund?.amount>0?'done':unresolved?'pending':'none'};
 }

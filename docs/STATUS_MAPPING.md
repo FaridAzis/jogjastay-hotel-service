@@ -30,3 +30,7 @@ Sumber implementasi adalah `src/lodging-interop.mjs`, `src/origin-checkout.mjs`,
 - cancellationState memakai none, requested, done atau rejected berdasarkan operasi pembatalan dan hasil penyedia. RefundState memakai none, pending atau done berdasarkan pengembalian per baris. Pembatalan kamar yang ada menghitung refund dari paid_amount menggunakan tanggal check-in. Pembatalan reservasi mitra melalui endpoint cancel masih memerlukan implementasi dan bukti.
 - syncState memakai current setelah halaman event tersimpan dan backlog habis, lagging saat ada backlog atau dalam jeda pemulihan, dan failed saat pengambilan atau penyimpanan gagal. Inbox kandidat sudah menyimpan sequence. Metrik keterlambatan dan riwayat percobaan diperlukan untuk acceptance.
 - Event lama dari trigger bookings menyimpan status operasional hotel. Event hold, release, expire dan bukti operasi harus tersedia sebelum menandai event dengan schemaVersion "1". Proyeksi di tabel ini merupakan panduan implementasi dan harus disetujui sebelum aktivasi.
+
+## Candidate runtime projection
+
+Origin responses preserve legacy fields and add orderStatus, order.canonical and addons[].canonical. Unknown reservation/payment evidence remains null; pending cancellation is not success. The revision endpoint exposes scoped syncState and timestamps when enabled; four-minute freshness is a conservative candidate threshold, not measured SLA. Approval and staging evidence remain mandatory. Primary and per-line cancellation journals now exist behind disabled-by-default flags.
