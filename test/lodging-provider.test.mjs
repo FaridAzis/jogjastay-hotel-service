@@ -516,3 +516,27 @@ test('one-rupiah price drift stops payment and verifies release of the actual un
  assert.ok(!f.calls.some(x=>x.startsWith('confirm:')));
  assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
 });
+
+test('explicit hotel review retry archives unpaid attempt, rotates correlation and permits primary-only',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-REVIEW-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ Object.assign(f.env,{HOTEL_ORIGIN_REVIEW_RETRY_ENABLED:'true',INTEROP_CORRELATION_ENABLED:'true'});
+ const {originCheckout}=await import('../src/origin-checkout.mjs'),b=db.prepare('SELECT * FROM bookings WHERE id=?').get(id);
+ const input={consent:true,method:'qris',addons:f.picks.slice(0,2)};
+ f.controls.priceChange='ticket-a';
+ const first=await originCheckout(f.env,b,input);
+ assert.equal(first.status,'REVIEW_REQUIRED');
+ assert.equal(first.addons.find(i=>i.errorCode==='OFFER_CHANGED').observedTotalPrice,40001);
+ const retry={consent:true,method:'qris',addons:[],retryFrom:first.order.reviewToken,reviewConsent:true};
+ const before=f.calls.length;
+ await assert.rejects(originCheckout(f.env,b,{...retry,reviewConsent:false}),{code:'REVIEW_CONSENT_REQUIRED'});
+ assert.equal(f.calls.length,before);
+ const last=await originCheckout(f.env,b,retry);
+ assert.equal(last.status,'CONFIRMED');assert.equal(last.order.totalPrice,500000);assert.deepEqual(last.addons,[]);
+ assert.equal(last.order.correlationId,'STY-'+id+'-R2');
+ assert.equal(f.calls.length,before);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_review_history WHERE booking_id=?').get(id).n,1);
+ assert.deepEqual(await originCheckout(f.env,b,retry),last);
+ assert.equal(f.calls.length,before);
+ await assert.rejects(originCheckout(f.env,b,{...retry,addons:input.addons}),{code:'IDEMPOTENCY_CONFLICT'});
+});

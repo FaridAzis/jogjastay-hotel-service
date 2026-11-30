@@ -14,6 +14,13 @@ const day=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&Number.isFinite
 const load=(db,id)=>one(db,'SELECT * FROM hotel_origin_orders WHERE booking_id=?',id);
 const lines=(db,id)=>all(db,'SELECT * FROM hotel_origin_items WHERE booking_id=? ORDER BY provider,item_id',id);
 const ready=env=>env.HOTEL_ORIGIN_CHECKOUT_ENABLED==='true';
+const reviewEnabled=env=>env.HOTEL_ORIGIN_REVIEW_RETRY_ENABLED==='true'&&env.INTEROP_CORRELATION_ENABLED==='true';
+const safeReview=(r,items)=>r?.state==='REVIEW_REQUIRED'&&r.payment_state==='unpaid'&&!r.owner&&items.every(i=>['HOLD_FAILED','RELEASED'].includes(i.state));
+async function reviewReady(db){try{await one(db,'SELECT prior_reference FROM hotel_origin_review_history LIMIT 1');await one(db,'SELECT observed_total FROM hotel_origin_review_prices LIMIT 1');return true;}catch{return false;}}
+async function reviewPrices(db,id){try{return await all(db,'SELECT * FROM hotel_origin_review_prices WHERE booking_id=?',id);}catch{return [];}}
+async function reviewReplay(db,id,from,r,fingerprint){
+ try{const archived=await one(db,'SELECT new_reference FROM hotel_origin_review_history WHERE booking_id=? AND prior_reference=?',id,from);return archived?archived.new_reference===r.reference&&r.fingerprint===fingerprint:null;}catch{return null;}
+}
 const rejected=e=>e instanceof ApiError&&[400,409,422].includes(e.status)&&['INVALID_OFFER','NOT_AVAILABLE','INVALID_CUSTOMER','INVALID_QUANTITY','CONSENT_REQUIRED','HOLD_EXPIRED','HOLD_RELEASED','INVALID_PAYMENT'].includes(e.code);
 const canonicalLineId=x=>typeof x==='string'&&/^STY-[A-Za-z0-9-]{4,52}-L[1-9]$/.test(x);
 export function correlationId(id){const value='STY-'+id;if(!/^[A-Za-z0-9-]{8,56}$/.test(value))fail(400,'INVALID_CORRELATION_ID','Kode reservasi tidak memenuhi format interoperabilitas.');return value;}
@@ -33,7 +40,7 @@ async function api(env,peer){
  return {hold:(x,k)=>c.request('holds',{method:'POST',body:x,key:k}),confirm:(id,k,p)=>c.request('holds/'+id+'/confirm',{method:'POST',key:k,body:{payment:p}}),release:(id,k)=>c.request('holds/'+id+'/release',{method:'POST',key:k}),get:id=>c.request('holds/'+id)};
 }
 function normalize(b,input){
- if(input.consent!==true||!METHODS.includes(input.method)||!Array.isArray(input.addons)||input.addons.length<1||input.addons.length>6)fail(400,'INVALID_BASKET','Pilih 1–6 layanan, metode dan persetujuan simulasi.');
+ if(input.consent!==true||!METHODS.includes(input.method)||!Array.isArray(input.addons)||input.addons.length<(input.retryFrom?0:1)||input.addons.length>6)fail(400,'INVALID_BASKET','Pilih 1–6 layanan, metode dan persetujuan simulasi.');
  const seen=new Set();
  const list=input.addons.map(x=>{
   if(!x||!['transport','wisata'].includes(x.provider)||typeof x.offerId!=='string'||!x.offerId||x.offerId.length>400||!validId(x.resourceId)||!day(x.startDate)||!day(x.endDate)||x.startDate<b.check_in_date||(x.provider==='wisata'?x.endDate>=b.check_out_date:x.endDate>b.check_out_date)||x.endDate<x.startDate||!Number.isSafeInteger(x.quantity)||x.quantity<1||x.quantity>(x.provider==='transport'?1:20)||x.provider==='wisata'&&x.startDate!==x.endDate||!Number.isSafeInteger(x.expectedTotalPrice)||x.expectedTotalPrice<0||x.expectedTotalPrice>1e9)fail(400,'INVALID_BASKET','Pilihan, tanggal, jumlah atau harga tidak valid.');
@@ -55,6 +62,8 @@ export async function originStatus(env,id){
  const refunded=await all(env.DB,'SELECT item_id,amount,reference FROM hotel_origin_refunds WHERE booking_id=?',id);
  const refunds=new Map(refunded.map(v=>[v.item_id,v]));
  const items=(await lines(env.DB,id)).map(i=>({itemId:i.item_id,provider:i.provider,state:i.state,totalPrice:i.amount,voucher:i.state==='CONFIRMED'&&i.voucher?JSON.parse(i.voucher):null,paymentState:refunds.has(i.item_id)?'refunded':i.state==='CONFIRMED'?'paid':i.state==='CONFIRM_FAILED'?'unpaid':r.payment_state==='paid'?'unknown':'unpaid',errorCode:i.error_code||null,refund:refunds.has(i.item_id)?{amount:refunds.get(i.item_id).amount,reference:refunds.get(i.item_id).reference}:null,refundEligible:r.payment_state==='paid'&&!r.owner&&['PARTIAL','UNKNOWN'].includes(r.state)&&i.state==='CONFIRM_FAILED'&&!!i.hold_id&&!refunds.has(i.item_id)}));
+ const observed=new Map((await reviewPrices(env.DB,id)).map(v=>[v.item_id,v.observed_total]));
+ for(const i of items)if(observed.has(i.itemId)&&observed.get(i.itemId)!==i.totalPrice)i.observedTotalPrice=observed.get(i.itemId);
  const cancelled=await all(env.DB,'SELECT * FROM hotel_origin_cancellations WHERE booking_id=?',id);
  const byItem=new Map(cancelled.map(x=>[x.item_id,x]));
  for(const i of items){
@@ -75,7 +84,7 @@ export async function originStatus(env,id){
  const canonical={orderStatus,paymentState:payment,settlementState:reversed>0?'reversed':r.payment_state==='paid'&&r.total===allocated+refundedTotal?'allocated':null,
  cancellationState:primary?.state==='done'?'done':primary||cancelled.some(c=>!['done','rejected'].includes(c.state))?'requested':cancelled.some(c=>c.state==='done')?'done':cancelled.length?'rejected':'none',
  refundState:status==='CANCEL_PENDING'?'pending':refundedTotal>0?'done':'none'};
- return {status,orderStatus,order:{id,simulation:true,...(r.reference.startsWith('PAY-STY-')?{correlationId:r.reference.slice(4)}:{}),canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
+ return {status,orderStatus,order:{id,simulation:true,...(r.reference.startsWith('PAY-STY-')?{correlationId:r.reference.slice(4)}:{}),canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000,...(reviewEnabled(env)&&safeReview(r,items.map(i=>({state:i.state})))&&await reviewReady(env.DB)?{reviewToken:r.reference}:{})},addons:items};
 }
 async function change(db,id,i,owner,fields){
  const a=Object.entries(fields);
@@ -105,18 +114,43 @@ async function abort(db,id,owner,clients,held){
 }
 export async function originCheckout(env,b,input){
  const db=env.DB,id=b.id,x=normalize(b,input),fingerprint=await hash(JSON.stringify(x)),owner=crypto.randomUUID();
- let r=await load(db,id);
- if(r){if(r.fingerprint!==fingerprint)fail(409,'IDEMPOTENCY_CONFLICT','Keranjang berbeda; periksa pesanan awal.');return originStatus(env,id);}
+ let r=await load(db,id),retry=false,reviewItems=[];
+ const from=input.retryFrom;
+ if(from!==undefined&&(typeof from!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(from)||input.reviewConsent!==true))fail(400,'REVIEW_CONSENT_REQUIRED','Persetujuan perubahan keranjang wajib.');
+ if(r){
+  if(from===undefined){if(r.fingerprint!==fingerprint)fail(409,'IDEMPOTENCY_CONFLICT','Keranjang berbeda; periksa pesanan awal.');return originStatus(env,id);}
+  const replay=await reviewReplay(db,id,from,r,fingerprint);
+  if(replay===true)return originStatus(env,id);
+  if(replay===false)fail(409,'IDEMPOTENCY_CONFLICT','Keranjang revisi berbeda.');
+  reviewItems=await lines(db,id);
+  if(!reviewEnabled(env)||!await reviewReady(db)||r.reference!==from||!safeReview(r,reviewItems))fail(409,'REVIEW_NOT_ELIGIBLE','Pesanan belum aman untuk dicoba ulang.');
+  retry=true;
+ }else if(from!==undefined)fail(409,'REVIEW_NOT_ELIGIBLE','Pesanan belum memiliki revisi.');
+ if(reviewEnabled(env)&&!await reviewReady(db))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi review belum siap.');
  // Apply the new limit only to new baskets; historical orders retain their replay semantics.
  if(['transport','wisata'].some(p=>x.addons.filter(i=>i.provider===p).length>3))fail(400,'INVALID_BASKET','Maksimal tiga layanan tambahan per jenis.');
  if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
- const canonical=env.INTEROP_CORRELATION_ENABLED==='true'?correlationId(id):null;
+ const count=retry?(await one(db,'SELECT COUNT(*) n FROM hotel_origin_review_history WHERE booking_id=?',id)).n:0;
+ const canonical=env.INTEROP_CORRELATION_ENABLED==='true'?correlationId(id+(retry?'-R'+(count+2):'')):null;
  env={...env,interopTrace:await originTrace(canonical)};
  const clients={};for(const p of new Set(x.addons.map(i=>i.provider)))clients[p]=await api(env,p);
  const reference=canonical?'PAY-'+canonical:'PAY-'+(await hash('hotel-origin:'+id)).slice(0,48);
  const total=b.total_price+x.addons.reduce((n,i)=>n+i.expectedTotalPrice,0);
  const prepared=await Promise.all(x.addons.map(async (i,index)=>({...i,item_id:canonical?canonical+'-L'+(index+1):(await hash(id+':'+i.provider+':'+i.offerId)).slice(0,40)})));
- const batch=[stmt(db,`INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,reference,method,room_total,total,owner,updated_ms)
+ const batch=retry?[
+  stmt(db,`UPDATE hotel_origin_orders SET owner=?,updated_ms=? WHERE booking_id=? AND reference=? AND state='REVIEW_REQUIRED' AND payment_state='unpaid' AND owner IS NULL AND updated_ms=?
+   AND EXISTS(SELECT 1 FROM bookings WHERE id=? AND source='website' AND status='confirmed' AND payment_status='unpaid' AND total_price=?)
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_items WHERE booking_id=? AND state NOT IN ('RELEASED','HOLD_FAILED'))
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_refunds WHERE booking_id=?)
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_cancellations WHERE booking_id=?)
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_primary_cancellations WHERE booking_id=?)
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_recovery WHERE booking_id=?)`,owner,Date.now(),id,from,r.updated_ms,id,b.total_price,id,id,id,id,id),
+  stmt(db,`INSERT INTO hotel_origin_review_history(booking_id,prior_reference,new_reference,order_snapshot,item_snapshot,price_snapshot,created_ms)
+   SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?)`,id,from,reference,JSON.stringify(r),JSON.stringify(reviewItems),JSON.stringify(await reviewPrices(db,id)),Date.now(),id,owner),
+  stmt(db,"DELETE FROM hotel_origin_review_prices WHERE booking_id=? AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?)",id,id,owner),
+  stmt(db,"DELETE FROM hotel_origin_items WHERE booking_id=? AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?)",id,id,owner),
+  stmt(db,"UPDATE hotel_origin_orders SET fingerprint=?,reference=?,method=?,room_total=?,total=?,state='PREPARING' WHERE booking_id=? AND owner=?",fingerprint,reference,x.method,b.total_price,total,id,owner)
+ ]:[stmt(db,`INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,reference,method,room_total,total,owner,updated_ms)
  SELECT id,?,'PREPARING',?,?,?,?,?,? FROM bookings WHERE id=? AND source='website' AND status='confirmed' AND payment_status='unpaid' AND total_price=?
  AND NOT EXISTS(SELECT 1 FROM booking_interop_groups WHERE hotel_booking_id=bookings.id)
  AND NOT EXISTS(SELECT 1 FROM booking_wisata_checkout WHERE booking_id=bookings.id)
@@ -124,7 +158,7 @@ export async function originCheckout(env,b,input){
  for(const i of prepared)batch.push(stmt(db,`INSERT INTO hotel_origin_items(booking_id,item_id,provider,offer_id,resource_id,start_date,end_date,quantity,amount,state)
  SELECT ?,?,?,?,?,?,?,?,?,'NOT_STARTED' WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?)`,id,i.item_id,i.provider,i.offerId,i.resourceId,i.startDate,i.endDate,i.quantity,i.expectedTotalPrice,id,owner));
  const inserted=await db.batch(batch);
- if(!inserted[0].meta.changes){r=await load(db,id);if(r&&r.fingerprint===fingerprint)return originStatus(env,id);fail(409,'BASKET_CONFLICT','Reservasi atau keranjang berubah.');}
+ if(!inserted[0].meta.changes){r=await load(db,id);if(r&&r.fingerprint===fingerprint&&(!retry||await reviewReplay(db,id,from,r,fingerprint)===true))return originStatus(env,id);fail(409,'BASKET_CONFLICT','Reservasi atau keranjang berubah.');}
  const held=[];
  for(const i of await lines(db,id)){
   await change(db,id,i,owner,{state:'HOLD_IN_FLIGHT'});
@@ -134,6 +168,7 @@ export async function originCheckout(env,b,input){
    i.hold_id=d.holdId;i.expires_at=typeof d.expiresAt==='string'?d.expiresAt:null;
    await change(db,id,i,owner,{state:'HELD',hold_id:i.hold_id,expires_at:i.expires_at});held.push(i);
    if(!exact(d,i)||d.paymentState!=='unpaid'||d.payment||!(Date.parse(i.expires_at)>Date.now()+30000)){
+    if(reviewEnabled(env)&&Number.isSafeInteger(d.totalPrice)&&d.totalPrice>=0&&d.totalPrice!==i.amount)await run(db,"INSERT INTO hotel_origin_review_prices(booking_id,item_id,observed_total) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=?) ON CONFLICT(booking_id,item_id) DO UPDATE SET observed_total=excluded.observed_total",id,i.item_id,d.totalPrice,id,owner);
     await change(db,id,i,owner,{error_code:d.totalPrice!==i.amount?'OFFER_CHANGED':!exact(d,i)||d.paymentState!=='unpaid'||d.payment?'INVALID_HOLD_PROOF':'HOLD_EXPIRED'});
     await abort(db,id,owner,clients,held);return originStatus(env,id);
    }
