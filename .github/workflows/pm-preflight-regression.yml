@@ -7,6 +7,8 @@ on:
     paths:
       - 'src/worker.mjs'
       - 'src/lodging-interop.mjs'
+      - 'src/booking-events.mjs'
+      - 'test/booking-events.test.mjs'
       - 'db/schema.sql'
       - 'db/migrations/010_lodging_cancellations.sql'
       - 'test/lodging-provider.test.mjs'
