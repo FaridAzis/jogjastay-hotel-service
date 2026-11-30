@@ -128,3 +128,23 @@ test('public catalogue revisions expose only current scope counters',async()=>{
  assert.deepEqual(await catalogueRevisions({DB:db,BOOKING_EVENT_SCOPE:'staging',CATALOG_EVENT_SYNC_ENABLED:'true'}),{enabled:true,revisions:{transport:3,wisata:9}});
  assert.deepEqual(await catalogueRevisions({DB:db,BOOKING_EVENT_SCOPE:'production'}),{enabled:false,revisions:{transport:0,wisata:0}});
 });
+
+import {scheduledBookingEvents,eventSyncDelay} from '../src/booking-events.mjs';
+test('scheduled event sync is opt-in, persists backoff, and recovers without advancing a failed cursor',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ const D1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+ let now=1000000,calls=0,fail=true;
+ const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_TRANSPORT_TOKEN:'local-event-fixture-transport-123456789'};
+ const fetcher=async url=>{calls++;assert.equal(new URL(url).searchParams.get('after'),'0');if(fail)throw Error('offline');return Response.json({events:[],nextCursor:0,hasMore:false});};
+ const options={clock:()=>now,fetcher};
+ assert.equal((await scheduledBookingEvents(env,options)).status,'disabled');assert.equal(calls,0);
+ env.BOOKING_EVENT_SYNC_ENABLED='true';
+ assert.equal((await scheduledBookingEvents(env,options)).peers.transport.syncState,'failed');
+ assert.equal((await scheduledBookingEvents(env,options)).peers.transport.status,'deferred');
+ assert.equal(calls,1);assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
+ now+=eventSyncDelay(1);fail=false;
+ assert.equal((await scheduledBookingEvents(env,options)).peers.transport.syncState,'current');
+ const row=db.prepare('SELECT * FROM booking_event_sync_state').get();assert.equal(row.failures,0);assert.equal(row.last_success_ms,now);assert.equal(row.next_attempt_ms,now+120000);
+ assert.equal(eventSyncDelay(10),900000);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
+});

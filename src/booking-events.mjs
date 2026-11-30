@@ -129,3 +129,29 @@ export async function catalogueRevisions(env){
  }
  return {enabled:true,revisions};
 }
+
+export function eventSyncDelay(failures){return Math.min(900000,120000*2**Math.min(failures,3));}
+// A scheduler never mutates inventory or creates orders. Manual staff sync stays independent.
+export async function scheduledBookingEvents(env,{clock=Date.now,fetcher=fetch}={}){
+ const scope=env.BOOKING_EVENT_SCOPE;
+ if(env.BOOKING_EVENT_SYNC_ENABLED!=='true'||!ORIGINS[scope])return {status:'disabled'};
+ const db=env.DB,peers={};
+ for(const peer of ['transport','wisata']){
+  const token=env['BOOKING_EVENT_'+peer.toUpperCase()+'_TOKEN'];
+  if(typeof token!=='string'||token.length<32||token.length>256||/\s/.test(token)){peers[peer]={status:'disabled'};continue;}
+  const at=clock(),lease=crypto.randomUUID();
+  const claimed=await db.prepare(`INSERT INTO booking_event_sync_state(scope,provider,lease_id,last_attempt_ms,next_attempt_ms)
+   VALUES(?,?,?,?,?) ON CONFLICT(scope,provider) DO UPDATE SET lease_id=excluded.lease_id,last_attempt_ms=excluded.last_attempt_ms,next_attempt_ms=excluded.next_attempt_ms
+   WHERE booking_event_sync_state.next_attempt_ms<=? RETURNING failures`).bind(scope,peer,lease,at,at+120000,at).first();
+  if(!claimed){peers[peer]={status:'deferred'};continue;}
+  let result;
+  try{result=await syncPeerEvents(env,peer,fetcher);}catch{result={status:'unavailable'};}
+  const ok=result.status==='ok',finished=clock(),failures=ok?0:Math.min(30,claimed.failures+1);
+  const state=ok?(result.hasMore?'lagging':'current'):'failed';
+  await db.prepare(`UPDATE booking_event_sync_state SET failures=?,next_attempt_ms=?,lease_id=NULL,
+   last_success_ms=CASE WHEN ? THEN ? ELSE last_success_ms END,sync_state=?
+   WHERE scope=? AND provider=? AND lease_id=?`).bind(failures,finished+eventSyncDelay(failures),ok?1:0,finished,state,scope,peer,lease).run();
+  peers[peer]={...result,syncState:state};
+ }
+ return {status:'ok',peers};
+}
