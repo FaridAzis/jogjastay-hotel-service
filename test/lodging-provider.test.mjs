@@ -605,3 +605,36 @@ test('30 concurrent partner holds cannot oversell the last room',async t=>{
  assert.equal((await f.call('/interop/holds/'+winners[0].data.holdId+'/release',{method:'POST',idem:key()})).status,200);
  assert.equal((await f.list(60,62)).data.offers[0].remaining,1);
 });
+
+async function runCanonical(checker,base,tokenA,tokenB,eventToken,entity){
+ const {spawn}=await import('node:child_process');
+ const origin=new URL(base);
+ assert.equal(origin.protocol,'http:');assert.equal(origin.hostname,'127.0.0.1');
+ for(const readOnly of [true,false]){
+  const args=[checker,'--base',origin.origin,'--fixture','--token',tokenA,'--token2',tokenB,'--event-token',eventToken,'--entity',entity,'--region','diy:kabupaten-sleman','--start',new Date(Date.now()+95*86400000).toISOString().slice(0,10),...(readOnly?['--read-only']:['--staging-ack',origin.origin,'--confirm'])];
+  const out=await new Promise((resolve,reject)=>{
+   const child=spawn(process.execPath,args,{stdio:['ignore','pipe','pipe']});let output='';
+   child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);
+   child.on('error',reject);child.on('close',status=>resolve({status,output}));
+  });
+  console.log(out.output);assert.equal(out.status,0,out.output);
+  if(!readOnly)assert.match(out.output,/\b0 failed, 0 skipped\b/);
+ }
+}
+
+test('canonical external checker on disposable hotel fixture',{skip:!process.env.CANONICAL_CHECKER},async t=>{
+ const {createServer}=await import('node:http');
+ const f=fixture(t),eventToken=key();
+ Object.assign(f.env,{LODGING_SIMULATED_PAYMENT_ENABLED:'true',INTEROP_CANCEL_ENABLED:'true',BOOKING_EVENT_CANONICAL_ENABLED:'true',BOOKING_EVENT_FEED_KEYS:'transport:'+eventToken});
+ const server=createServer(async(req,res)=>{
+  try{
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   const body=Buffer.concat(chunks);
+   const response=await worker.fetch(new Request('http://127.0.0.1'+req.url,{method:req.method,headers:req.headers,...(body.length?{body}:{})}),f.env,{waitUntil(){}});
+   res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));
+  }catch(e){res.writeHead(500);res.end(JSON.stringify({code:'FIXTURE_ERROR',message:String(e)}));}
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{await runCanonical(process.env.CANONICAL_CHECKER,'http://127.0.0.1:'+server.address().port,f.tokens[0],f.tokens[1],eventToken,'lodging');}
+ finally{await new Promise(resolve=>server.close(resolve));}
+});

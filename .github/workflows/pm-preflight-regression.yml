@@ -41,7 +41,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Checkout exact final contract
+        uses: actions/checkout@v4
+        with:
+          repository: Sapexxx/jogjatrip-itinerary
+          ref: 2b6e8f2f830761bbcf41d06a920dc1f538a052c1
+          path: qa-canonical
+          persist-credentials: false
+      - name: Install isolated canonical checker dependencies
+        run: npm ci --prefix qa-canonical/tools --no-audit --no-fund
       - name: Test exact opt-in and existing local tests
         run: |
           node --test test/webhook-flag.test.mjs
           npm run check
+      - name: Run canonical checker against disposable hotel fixture
+        run: CANONICAL_CHECKER="$PWD/qa-canonical/tools/interop-contract-check.mjs" node --test --test-name-pattern="canonical external checker" test/lodging-provider.test.mjs
