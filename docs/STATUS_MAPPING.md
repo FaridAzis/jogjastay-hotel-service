@@ -1,6 +1,6 @@
 # Pemetaan status JogjaStay
 
-Draf untuk review pemilik JogjaStay dan PM. Acuan kontrak adalah [PR #43, revisi 07a0661](https://github.com/Sapexxx/jogjatrip-itinerary/blob/07a066190dbd2339092a1ba0ec4496a8cbdbe48c/docs/STATUS_VOCABULARY.md). JogjaStay mengumumkan 0.2.0. Pengumuman event dengan schemaVersion "1" memerlukan persetujuan pemetaan dan bukti transisi lengkap.
+Draf untuk review pemilik JogjaStay dan PM. Acuan kontrak adalah [PR #43, revisi 2b6e8f2](https://github.com/Sapexxx/jogjatrip-itinerary/blob/2b6e8f2f830761bbcf41d06a920dc1f538a052c1/docs/STATUS_VOCABULARY.md). JogjaStay mengumumkan 0.2.0. Pengumuman event dengan schemaVersion "1" memerlukan persetujuan pemetaan dan bukti transisi lengkap.
 
 | Sumber data dan kondisi | Dimensi dan nilai kanonik | Label |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ Sumber implementasi adalah `src/lodging-interop.mjs`, `src/origin-checkout.mjs`,
 
 ## Pencatatan yang masih dibutuhkan
 
-- cancellationState memakai none, requested, done atau rejected berdasarkan operasi pembatalan dan hasil penyedia. RefundState memakai none, pending atau done berdasarkan pengembalian per baris. Pembatalan kamar yang ada menghitung refund dari paid_amount menggunakan tanggal check-in. Pembatalan reservasi mitra melalui endpoint cancel masih memerlukan implementasi dan bukti.
+- cancellationState memakai none, requested, done atau rejected berdasarkan operasi pembatalan dan hasil penyedia. RefundState memakai none, pending atau done berdasarkan pengembalian per baris. Pembatalan kamar yang ada menghitung refund dari paid_amount menggunakan tanggal check-in. Pembatalan reservasi mitra melalui endpoint cancel sudah diimplementasikan di kandidat; bukti staging masih diperlukan.
 - syncState memakai current setelah halaman event tersimpan dan backlog habis, lagging saat ada backlog atau dalam jeda pemulihan, dan failed saat pengambilan atau penyimpanan gagal. Inbox kandidat sudah menyimpan sequence. Metrik keterlambatan dan riwayat percobaan diperlukan untuk acceptance.
 - Event lama dari trigger bookings menyimpan status operasional hotel. Event hold, release, expire dan bukti operasi harus tersedia sebelum menandai event dengan schemaVersion "1". Proyeksi di tabel ini merupakan panduan implementasi dan harus disetujui sebelum aktivasi.
 
@@ -37,3 +37,7 @@ Origin responses preserve legacy fields and add orderStatus, order.canonical and
 
 ### Cancellation receipt wire compatibility
 Install `db/migrations/016_lodging_cancel_wire.sql` before enabling cancellation. New unpaid legacy cancellations expose `unpaid` with zero refund; existing historical cancellation journal results are not rewritten. The canonical journal continues to classify no-payment cancellation as `not_applicable`. Original simulated receipt (including persisted timestamp) and recorded refund amount remain visible in scoped cancelled hold GET; voucher is removed. Advertising cancelSupported requires the wire migration. No activation or contract version change is implied.
+
+### Final 0.3 reconciliation gate
+
+Final contract head `2b6e8f2` requires GET after successful CANCEL to return the persisted refundAmount, including zero, with historical receipt when paid. Origin refund proof rejects missing, mismatched or unsafe integer amounts (maximum 9007199254740991 IDR). Legacy unpaid cancellation creates no fictional refund or reversal; RELEASE remains a distinct operation. Source inspection and local regression are not remote acceptance. Verify original receipt, hold identity, replay, policy, events and allocation in isolated staging before activation.
