@@ -43,14 +43,19 @@ export async function recordLog(env,{peer,direction='outbound',op,status=null,st
   const tr=trace?.traceId;
   const version=['0.2.0','0.3.0'].includes(data?.contract)?data.contract:op==='CANCEL'||op==='EVENT_PROCESS'&&data?.schemaVersion==='1'?'0.3.0':'0.2.0';
   const err=errors.has(data?.code)?data.code:trace?.replaced?'TRACE_REPLACED':status===null&&op!=='EVENT_PROCESS'?'OUTCOME_UNKNOWN':null;
-  const values=[corr,typeof tr==='string'&&/^[a-f0-9]{32}$/.test(tr)&&!/^0+$/.test(tr)?tr:null,await opaque(eventId),await opaque(data?.holdId),crypto.randomUUID(),direction==='outbound'?'hotel':peer,direction==='outbound'?peer:'hotel',direction,op,version,Number.isInteger(status)&&status>=100&&status<=599?status:null,a?.reservationState||a?.paymentState||a?.syncState||null,Math.max(0,Math.floor(Date.now()-started)),0,err,b?JSON.stringify(b):null,a?JSON.stringify(a):null,receiverAction||null,new Date().toISOString()];
+  const values=[corr,typeof tr==='string'&&/^[a-f0-9]{32}$/.test(tr)&&!/^0+$/.test(tr)?tr:null,typeof eventId==='string'&&new RegExp('^'+peer+':[0-9]{1,16}$').test(eventId)?eventId:null,await opaque(data?.holdId),crypto.randomUUID(),direction==='outbound'?'hotel':peer,direction==='outbound'?peer:'hotel',direction,op,version,Number.isInteger(status)&&status>=100&&status<=599?status:null,a?.reservationState||a?.paymentState||a?.syncState||null,Math.max(0,Math.floor(Date.now()-started)),0,err,b?JSON.stringify(b):null,a?JSON.stringify(a):null,receiverAction||null,new Date().toISOString()];
   await env.DB.batch([env.DB.prepare('INSERT INTO interop_log('+FIELDS.slice(1).join(',')+') VALUES('+FIELDS.slice(1).map(()=>'?').join(',')+')').bind(...values),env.DB.prepare('DELETE FROM interop_log WHERE created_at<?').bind(cutoff())]);
  }catch{console.warn('Interop log unavailable');}
 }
-export async function incomingLog(env,req,res,peer,started,trace){
+export async function incomingLog(env,req,res,peer,started,trace,partnerId){
  const op=operation(new URL(req.url).pathname.replace(/^\/api\/v1\/interop\//,''),req.method);
  if(!op||!peer||env.INTEROP_LOG_ENABLED!=='true')return;
  let data;try{data=await res.clone().json();}catch{}
+ if(op==='CANCEL'&&res.ok&&partnerId!=null){
+  try{const holdId=new URL(req.url).pathname.split('/').at(-2);const row=await env.DB.prepare('SELECT external_ref FROM lodging_holds WHERE id=? AND partner_id=?').bind(holdId,partnerId).first();
+   if(row)data={...data,holdId,externalRef:row.external_ref};
+  }catch{}
+ }
  await recordLog(env,{peer,direction:'inbound',op,status:res.status,started,data,trace});
 }
 export async function readerAuthorized(req,env){

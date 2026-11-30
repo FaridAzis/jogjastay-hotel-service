@@ -489,3 +489,17 @@ test('canonical log endpoint validates token, sanitizes, paginates, exports CSV 
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM interop_log').get().n,2);
  assert.equal(incomingTrace(new Request('https://local.example',{headers:{traceparent:'invalid'}})).replaced,true);
 });
+
+test('provider cancellation monitor joins canonical correlation through owned hold, retains receipt evidence and rejects partner reader',async t=>{
+ const f=fixture(t),secret=key()+key(),correlation='TRN-RT-'+key().slice(0,16);
+ f.db.prepare("UPDATE api_clients SET name='JogjaTrans' WHERE token_hash=?").run(createHash('sha256').update(f.tokens[0]).digest('hex'));
+ Object.assign(f.env,{INTEROP_LOG_ENABLED:'true',INTEROP_LOG_READ_TOKEN:secret,INTEROP_CANCEL_ENABLED:'true'});
+ const o=(await f.list()).data.offers[0],h=await f.hold({...f.body(o),externalRef:correlation+'-L1'});
+ assert.equal(h.status,201);
+ const path='/interop/holds/'+h.data.holdId;
+ assert.equal((await f.call(path+'/confirm',{method:'POST',idem:key()})).status,200);
+ assert.equal((await f.call(path+'/cancel',{method:'POST',idem:key(),body:{reason:'customer_request',refund:{method:'simulated',reference:key()}}})).status,200);
+ const log=await f.call('/interop/log?correlationId='+correlation,{token:secret});
+ assert.equal(log.status,200);assert.ok(log.data.logs.some(r=>r.operation==='CANCEL'&&r.after_json.refundAmount===0));
+ assert.equal((await f.call('/interop/log')).status,401);
+});

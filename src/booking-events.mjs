@@ -18,6 +18,15 @@ async function authorized(req,env){
  for(const key of keys.values()){const expected=await digest(key);let diff=0;for(let i=0;i<32;i++)diff|=expected[i]^actual[i];match|=Number(diff===0);}
  return match===1;
 }
+export async function bookingEventPeer(req,env){
+ if(!await authorized(req,env))return null;
+ const token=req.headers.get('Authorization')?.match(/^Bearer (.{32,256})$/)?.[1];
+ for(const item of String(env.BOOKING_EVENT_FEED_KEYS||'').split(',')){
+  const [peer,...parts]=item.trim().split(':');
+  if(parts.join(':').trim()===token)return peer;
+ }
+ return null;
+}
 export async function bookingEventFeed(req,env){
  if(!await authorized(req,env))return json({code:'UNAUTHORIZED',message:'Booking event credential required'},401);
  const q=new URL(req.url).searchParams,a=q.get('after')??'0',l=q.get('limit')??'50';
@@ -99,9 +108,16 @@ async function syncStream(env,peer,fetcher,catalog){
  for(const e of page.events){const event=(catalog?cleanCatalogEvent:cleanEvent)(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
  if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))throw Error('Invalid next cursor');
  // A conflicting concurrent replay violates the NOT NULL constraint and rolls back the page.
- const conflict='DO UPDATE SET payload=CASE WHEN payload=excluded.payload THEN payload ELSE NULL END';
- if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) '+conflict).bind(scope,peer,event.sequence,JSON.stringify(event))));
- if(!catalog)for(const event of normalized)await recordLog(env,{peer,direction:'inbound',op:'EVENT_PROCESS',started,eventId:event.eventId,data:{reservationState:event.status,paymentState:event.paymentState,quantity:event.quantity,schemaVersion:event.schemaVersion},receiverAction:'stored'});
+ const statements=normalized.flatMap(event=>{
+  const payload=JSON.stringify(event);
+  return [db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) DO NOTHING').bind(scope,peer,event.sequence,payload),
+   db.prepare('UPDATE '+table+' SET payload=CASE WHEN payload=? THEN payload ELSE NULL END WHERE scope=? AND provider=? AND sequence=?').bind(payload,scope,peer,event.sequence)];
+ });
+ const results=statements.length?await db.batch(statements):[];
+ if(!catalog)for(const [index,event] of normalized.entries()){
+  const changes=results?.[index*2]?.meta?.changes;
+  await recordLog(env,{peer,direction:'inbound',op:'EVENT_PROCESS',started,eventId:event.eventId,data:{reservationState:event.status,paymentState:event.paymentState,quantity:event.quantity,schemaVersion:event.schemaVersion},receiverAction:changes===1?'stored':changes===0?'duplicate_ignored':null});
+ }
  return {status:'ok',received:normalized.length,nextCursor:cursor,hasMore:page.hasMore};
 }
 export async function syncBookingEvents(env){
