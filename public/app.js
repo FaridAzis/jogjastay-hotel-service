@@ -772,6 +772,7 @@ function openBooking(r) {
   }
   function addOriginItem(item,label){
     if(originItems.some(x=>x.offerId===item.offerId&&x.provider===item.provider)){toast('Penawaran sudah dipilih.',false);return;}
+    if(originItems.filter(x=>x.provider===item.provider).length>=3){toast('Maksimal tiga layanan tambahan per jenis.',false);return;}
     if(originItems.length>=6){toast('Maksimal enam layanan tambahan.',false);return;}
     originItems.push({...item,label});catalogBlocked=false;form.querySelector('#bookErr').textContent='';renderOriginSelection();
   }

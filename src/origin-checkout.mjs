@@ -84,6 +84,8 @@ export async function originCheckout(env,b,input){
  const db=env.DB,id=b.id,x=normalize(b,input),fingerprint=await hash(JSON.stringify(x)),owner=crypto.randomUUID();
  let r=await load(db,id);
  if(r){if(r.fingerprint!==fingerprint)fail(409,'IDEMPOTENCY_CONFLICT','Keranjang berbeda; periksa pesanan awal.');return originStatus(env,id);}
+ // Apply the new limit only to new baskets; historical orders retain their replay semantics.
+ if(['transport','wisata'].some(p=>x.addons.filter(i=>i.provider===p).length>3))fail(400,'INVALID_BASKET','Maksimal tiga layanan tambahan per jenis.');
  if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
  const clients={};for(const p of new Set(x.addons.map(i=>i.provider)))clients[p]=await api(env,p);
  const reference='PAY-'+(await hash('hotel-origin:'+id)).slice(0,48);

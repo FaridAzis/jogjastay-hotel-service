@@ -3,9 +3,12 @@ on:
   pull_request:
     branches: [prep/pm-030-baseline]
   push:
-    branches: [prep/pm-030-baseline]
+    branches: [prep/pm-030-baseline, feat/hotel-consumer-03]
     paths:
       - 'src/worker.mjs'
+      - 'src/origin-checkout.mjs'
+      - 'public/app.js'
+      - 'test/origin-line-limit.test.mjs'
       - 'test/webhook-flag.test.mjs'
       - '.github/workflows/pm-preflight-regression.yml'
 permissions:
