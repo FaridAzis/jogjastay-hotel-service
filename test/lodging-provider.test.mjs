@@ -302,3 +302,40 @@ test('Hotel unfulfilled refund requires fresh exact evidence and replays without
  assert.deepEqual(await refundOriginUnfulfilled(f.env,id,input),result);assert.equal(f.calls.length,after);
  f.restart();assert.deepEqual(await originStatus(f.env,id),result);
 });
+
+test('partner cancellation journals legacy and paid refunds, replays and restores inventory',async t=>{
+  const f=fixture(t);
+  f.env.LODGING_SIMULATED_PAYMENT_ENABLED='true';
+  for(const [start,paid,pct] of [[20,false,0],[10,true,100],[2,true,50]]){
+    const o=(await f.list(start,start+2)).data.offers[0];
+    const h=await f.hold(f.body(o));assert.equal(h.status,201);
+    const path='/interop/holds/'+h.data.holdId;
+    const confirm={method:'POST',idem:key(),...(paid?{body:{payment:{method:'simulated',reference:key(),amount:o.totalPrice}}}:{})};
+    assert.equal((await f.call(path+'/confirm',confirm)).status,200);
+    const cancel={method:'POST',idem:key(),body:{reason:'customer_request',refund:{method:'simulated',reference:key()}}};
+    f.env.INTEROP_CANCEL_ENABLED='false';
+    assert.equal((await f.call(path+'/cancel',cancel)).status,503);
+    assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,undefined);
+    assert.equal((await f.call(path)).data.reservationState,'reserved');
+    f.env.INTEROP_CANCEL_ENABLED='true';
+    assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,true);
+    assert.equal((await f.call(path+'/cancel',{...cancel,token:f.tokens[1]})).status,404);
+    const expected={reservationState:'cancelled',paymentState:!paid?'not_applicable':pct===100?'refunded':'partially_refunded',refundAmount:paid?Math.round(o.totalPrice*pct/100):0};
+    const result=await f.call(path+'/cancel',cancel);
+    assert.equal(result.status,200,JSON.stringify(result.data));
+    assert.deepEqual(result.data,expected);
+    f.restart();
+    assert.deepEqual((await f.call(path+'/cancel',cancel)).data,expected);
+    assert.equal((await f.call(path+'/cancel',{...cancel,idem:key()})).data.code,'CANCEL_NOT_ALLOWED');
+    assert.equal((await f.call(path+'/cancel',{...cancel,body:{...cancel.body,refund:{method:'simulated',reference:key()}}})).data.code,'IDEMPOTENCY_CONFLICT');
+    const snapshot=(await f.call(path)).data;
+    assert.equal(snapshot.reservationState,'cancelled');assert.equal(snapshot.paymentState,expected.paymentState);
+    assert.equal(snapshot.voucher,undefined);assert.equal(snapshot.payment,undefined);
+    assert.equal((await f.list(start,start+2)).data.offers[0].remaining,1);
+    assert.equal((await f.call(path+'/confirm',confirm)).status,409);
+    assert.equal(f.db.prepare('SELECT refund_amount FROM bookings WHERE id=(SELECT booking_id FROM lodging_holds WHERE id=?)').get(h.data.holdId).refund_amount,expected.refundAmount);
+  }
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM lodging_cancellations').get().n,3);
+  f.db.exec(sql('migrations/010_lodging_cancellations.sql'));
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM lodging_cancellations').get().n,3);
+});
