@@ -527,6 +527,8 @@ test('explicit hotel review retry archives unpaid attempt, rotates correlation a
  const first=await originCheckout(f.env,b,input);
  assert.equal(first.status,'REVIEW_REQUIRED');
  assert.equal(first.addons.find(i=>i.errorCode==='OFFER_CHANGED').observedTotalPrice,40001);
+ assert.equal(first.addons.find(i=>i.errorCode==='OFFER_CHANGED').reviewSelection.expectedTotalPrice,40001);
+ assert.equal(first.order.reviewMethod,'qris');
  const retry={consent:true,method:'qris',addons:[],retryFrom:first.order.reviewToken,reviewConsent:true};
  const before=f.calls.length;
  await assert.rejects(originCheckout(f.env,b,{...retry,reviewConsent:false}),{code:'REVIEW_CONSENT_REQUIRED'});

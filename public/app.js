@@ -1286,13 +1286,13 @@ async function openWisataCheckout(b,email,initial=null){
 }
 
 // One confirmation, independent provider results; do not claim atomic payment.
-function openOriginPayment(b,email,items,catalogBaseline=null){
+function openOriginPayment(b,email,items,catalogBaseline=null,review=null){
   const base='/hotel-bookings/'+encodeURIComponent(b.bookingId),headers=bookingHeaders(email);
   const total=b.totalPrice+items.reduce((n,i)=>n+i.expectedTotalPrice,0);
-  openModal('<div class="dialog checkout-payment"><h2>Review dan bayar pesanan</h2><p>Kode kamar: '+esc(b.bookingId)+'</p><div class="checkout-cost"><div class="checkout-cost-line"><span>Kamar</span><b>'+rupiah(b.totalPrice)+'</b></div>'+items.map(i=>'<div class="checkout-cost-line"><span>'+esc(i.label)+'</span><b>'+rupiah(i.expectedTotalPrice)+'</b></div>').join('')+'<div class="checkout-cost-due"><span>Total simulasi</span><strong>'+rupiah(total)+'</strong></div></div><form id="originPayForm" class="form"><p>Semua hold harus berhasil sebelum pembayaran. Tidak ada uang nyata.</p><label class="interest-check"><input name="consent" type="checkbox" required><span>Saya menyetujui satu pembayaran simulasi dan pengiriman data kontak untuk layanan ini.</span></label><p class="form-error" id="originPayError" role="alert"></p><button id="originPayBtn" class="btn btn-primary btn-block" type="submit">Konfirmasi pembayaran</button><button id="originPayBack" class="btn btn-light btn-block" type="button">Kelola reservasi</button></form></div>',true);
+  openModal('<div class="dialog checkout-payment"><h2>Review dan bayar pesanan</h2><p>Kode kamar: '+esc(b.bookingId)+'</p><div class="checkout-cost"><div class="checkout-cost-line"><span>Kamar</span><b>'+rupiah(b.totalPrice)+'</b></div>'+items.map(i=>'<div class="checkout-cost-line"><span>'+esc(i.label)+'</span><b>'+rupiah(i.expectedTotalPrice)+'</b></div>').join('')+'<div class="checkout-cost-due"><span>Total simulasi</span><strong>'+rupiah(total)+'</strong></div></div><form id="originPayForm" class="form"><p>Semua hold harus berhasil sebelum pembayaran. Tidak ada uang nyata.</p>'+(review?'<p class="hint">Total sebelumnya: '+rupiah(review.totalPrice)+'. Total baru: '+rupiah(total)+'. Anda meninjau ulang keranjang yang belum dibayar; '+(items.length?'layanan tidak terpilih tidak ditagih.':'lanjut hanya dengan kamar.')+'</p>':'')+'<label class="interest-check"><input name="consent" type="checkbox" required><span>Saya menyetujui satu pembayaran simulasi dan pengiriman data kontak untuk layanan ini.</span></label><p class="form-error" id="originPayError" role="alert"></p><button id="originPayBtn" class="btn btn-primary btn-block" type="submit">Konfirmasi pembayaran</button><button id="originPayBack" class="btn btn-light btn-block" type="button">Kelola reservasi</button></form></div>',true);
   const form=$('#originPayForm'),btn=$('#originPayBtn'),err=$('#originPayError');
   $('#originPayBack').onclick=()=>{closeModal();lookup(b.bookingId,email,true);};
-  const payload={method:b.paymentMethod,consent:true,addons:items.map(({label,...i})=>i)};
+  const payload={method:b.paymentMethod,consent:true,addons:items.map(({label,...i})=>i),...(review?{retryFrom:review.reviewToken,reviewConsent:true}:{})};
   let attempted=false,invalidated=false;
   form.onsubmit=async e=>{e.preventDefault();if(btn.disabled||invalidated||!form.elements.consent.checked)return;btn.disabled=true;err.textContent='';
     if(!attempted&&catalogBaseline){
@@ -1319,6 +1319,22 @@ function showOriginReceipt(id,email,result){
   openModal('<div class="dialog checkout-payment"><h2>'+(complete?'Seluruh layanan terkonfirmasi':order.paymentState==='paid'?'Pembayaran tercatat · layanan belum lengkap':'Pesanan belum dibayar')+'</h2><p>Kode kamar: '+esc(id)+'</p><p>Status: '+esc(result.status)+'</p><div class="checkout-cost"><div class="checkout-cost-line"><span>Kamar</span><b>'+rupiah(order.roomTotal)+'</b></div>'+rows+'<div class="checkout-cost-due"><span>Total keranjang</span><strong>'+rupiah(order.totalPrice)+'</strong></div><p>Alokasi terverifikasi: '+rupiah(order.allocatedTotal)+' · Menunggu: '+rupiah(order.pendingAllocation)+'</p></div>'+(order.paymentReference?'<p>Referensi pembayaran: '+esc(order.paymentReference)+'</p>':'')+(!complete?'<p>Jangan buat pembayaran baru jika status belum pasti.</p>':'')+(!complete&&order.recoveryAvailable&&result.status!=='REVIEW_REQUIRED'?'<button id="originReconcile" class="btn btn-light btn-block">Periksa status provider</button>':'')+'<button id="originReceiptBack" class="btn btn-primary btn-block">Kelola reservasi</button></div>',true);
   const refundable=result.addons.filter(i=>i.refundEligible===true);
   const back=$('#originReceiptBack');
+  if(result.status==='REVIEW_REQUIRED'&&order.paymentState==='unpaid'&&order.reviewToken){
+    const review=document.createElement('section');review.className='checkout-cost';
+    const heading=document.createElement('h3');heading.textContent='Tinjau ulang pesanan yang belum dibayar';review.append(heading);
+    const note=document.createElement('p');note.textContent='Hold lama telah dilepas atau ditolak. Pilih layanan yang ingin ditahan kembali; jika harga atau stok berubah lagi, pembayaran tetap dihentikan. Layanan yang tidak dipilih tidak ditagih.';review.append(note);
+    const choices=[];
+    for(const item of result.addons){
+      const row=document.createElement('label');row.className='interest-check';
+      const label=document.createElement('span');label.textContent=item.provider+' · '+rupiah(item.totalPrice)+(Number.isSafeInteger(item.observedTotalPrice)?' → '+rupiah(item.observedTotalPrice):'')+' · '+(item.errorCode==='NOT_AVAILABLE'?'Tidak tersedia':item.errorCode==='OFFER_CHANGED'?'Harga berubah':item.errorCode||item.state);
+      if(item.reviewSelection){const cb=document.createElement('input');cb.type='checkbox';cb.checked=item.errorCode!=='OFFER_CHANGED'&&item.errorCode!=='HOLD_EXPIRED';row.append(cb);choices.push({cb,item});}
+      row.append(label);review.append(row);
+    }
+    const total=document.createElement('p');const update=()=>{total.textContent='Total revisi: '+rupiah(order.roomTotal+choices.filter(x=>x.cb.checked).reduce((n,x)=>n+x.item.reviewSelection.expectedTotalPrice,0));};choices.forEach(x=>x.cb.onchange=update);update();review.append(total);
+    const next=document.createElement('button');next.type='button';next.className='btn btn-light btn-block';next.textContent='Review perubahan / lanjut tanpa add-on';
+    next.onclick=()=>{const selected=choices.filter(x=>x.cb.checked).map(({item})=>({...item.reviewSelection,label:item.provider}));openOriginPayment({bookingId:id,totalPrice:order.roomTotal,paymentMethod:order.reviewMethod},email,selected,null,order);};
+    review.append(next);back.before(review);
+  }
   if(order.refundedTotal>0){const note=document.createElement('p');note.textContent='Refund simulasi: '+rupiah(order.refundedTotal)+' · Neto dibayar: '+rupiah(order.netPaid);back.before(note);}
   for(const item of result.addons.filter(i=>i.refund)){const note=document.createElement('p');note.textContent='Refund '+item.provider+': '+rupiah(item.refund.amount)+' · '+item.refund.reference;back.before(note);}
   if(refundable.length){const btn=document.createElement('button');btn.className='btn btn-light btn-block';btn.textContent='Refund simulasi layanan gagal';back.before(btn);btn.onclick=async()=>{if(!confirm('Catat refund simulasi untuk layanan gagal yang tidak teralokasi? Kamar dan layanan terkonfirmasi tetap berlaku.'))return;btn.disabled=true;try{const out=await api('/hotel-bookings/'+encodeURIComponent(id)+'/origin-refund',{method:'POST',headers:{'Content-Type':'application/json',...bookingHeaders(email)},body:JSON.stringify({consent:true,itemIds:refundable.map(i=>i.itemId)})});showOriginReceipt(id,email,out);}catch(e){toast(e.message,false);btn.disabled=false;}};}
