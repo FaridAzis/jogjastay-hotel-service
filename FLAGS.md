@@ -30,3 +30,7 @@ Reconcile with the approved canonical template. Explicit opt-in gates for bookin
 ## Release gate
 
 Owner of each gate: repository/deployment operator; production activation requires owner and PM authorization per the merged contract. Verify actual staging and production settings independently (do not log secret values). Preserve legacy 0.2 wire and advertise 0.3.0 only after all four consumers are compatible in production. No flag is changed by this documentation; staging acceptance and activation remain open.
+
+## Scheduler candidate
+
+Wrangler declares `*/2 * * * *` in this feature branch. No deployment has been performed. Booking-event sync and origin recovery remain independently opt-in and scope-gated. Verify isolated D1 bindings, scheduler invocation, cursor/backoff, recovery and actual lag in staging; existing production settings must not be changed until release gates pass. `bookingEvents` is advertised only with canonical projection explicitly enabled, separate valid reader credentials and readable canonical and legacy journals; contract advertisement remains 0.2.0.

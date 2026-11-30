@@ -27,5 +27,10 @@
       "binding": "TRANSPORT_SERVICE",
       "service": "jogjatrans-service"
     }
-  ]
+  ],
+  "triggers": {
+    "crons": [
+      "*/2 * * * *"
+    ]
+  }
 }

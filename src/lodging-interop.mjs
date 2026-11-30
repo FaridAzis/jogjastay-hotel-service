@@ -1,5 +1,6 @@
 import {ApiError, validRange, toRoom, cancellation, localToday} from './logic.mjs';
 import {peakUsage} from './room-inventory.mjs';
+import {canonicalFeedReady} from './booking-events.mjs';
 import {semanticRegion, REGION_CONCEPTS} from './semantic.mjs';
 
 export const lodgingRoute = /^\/interop\/(capabilities|offers|holds(?:\/[\w-]+(?:\/(?:confirm|release|cancel))?)?)$/;
@@ -284,7 +285,8 @@ export async function handleLodging(req,env,partner,path,readBody) {
     const pay=await paymentEnabled(env);
     return json({contract:'0.2.0',provider:'hotel',entityTypes:['lodging'],holds:true,durableStorage:true,holdTtlMinutes:15,
       endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:pay,paymentMode:pay?'simulated':'none',
-      ...(env.INTEROP_CANCEL_ENABLED==='true'&&await cancellationReady(env)&&await cancelWireReady(env.DB)?{cancelSupported:true}:{})});
+      ...(env.INTEROP_CANCEL_ENABLED==='true'&&await cancellationReady(env)&&await cancelWireReady(env.DB)?{cancelSupported:true}:{}),
+      ...(await canonicalFeedReady(env)?{bookingEvents:true}:{})});
   }
   if(route==='offers'&&req.method==='GET')return offers(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY));
   if(route==='holds'&&!id&&req.method==='POST'){

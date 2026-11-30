@@ -1,17 +1,43 @@
 import {recordLog} from './interop-log.mjs';
 // Independent scoped, read-only event feed; not an inventory mutation endpoint.
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-async function authorized(req,env){
- const token=(req.headers.get('Authorization')||'').match(/^Bearer (.{32,256})$/)?.[1];
- if(!token)return false;
+function readerKeys(env){
  const keys=new Map();
  for(const item of String(env.BOOKING_EVENT_FEED_KEYS||'').split(',')){
   if(!item.trim())continue;
   const [peer,...parts]=item.trim().split(':'),key=parts.join(':').trim();
-  if(!['transport','wisata','itinerary'].includes(peer)||keys.has(peer)||key.length<32||key.length>256)return false;
+  if(!['transport','wisata','itinerary'].includes(peer)||keys.has(peer)||key.length<32||key.length>256||/\s/.test(key))return null;
   keys.set(peer,key);
  }
- if(new Set(keys.values()).size!==keys.size)return false;
+ if(!keys.size||new Set(keys.values()).size!==keys.size)return null;
+ const other=Object.entries(env).filter(([k,v])=>typeof v==='string'&&/(_TOKEN|_SECRET|_PASSWORD|_SIGNING_KEY)$/.test(k)).map(([,v])=>v);
+ if([...keys.values()].some(k=>other.includes(k)))return null;
+ return keys;
+}
+async function canonicalReaderKeys(env){
+ const keys=readerKeys(env);
+ if(!keys)return null;
+ try{
+  for(const key of keys.values()){
+   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key))),b=>b.toString(16).padStart(2,'0')).join('');
+   if(await env.DB.prepare('SELECT id FROM api_clients WHERE token_hash=?').bind(digest).first())return null;
+  }
+  return keys;
+ }catch{return null;}
+}
+export async function canonicalFeedReady(env){
+ if(env.BOOKING_EVENT_CANONICAL_ENABLED!=='true'||!await canonicalReaderKeys(env))return false;
+ try{
+  const old=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS n FROM booking_event_outbox').bind().first();
+  const current=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS n FROM canonical_booking_event_outbox').bind().first();
+  return old.n<1000000000000&&Number.isSafeInteger(1000000000000+current.n);
+ }catch{return false;}
+}
+async function authorized(req,env){
+ const token=(req.headers.get('Authorization')||'').match(/^Bearer (.{32,256})$/)?.[1];
+ if(!token)return false;
+ const keys=env.BOOKING_EVENT_CANONICAL_ENABLED==='true'?await canonicalReaderKeys(env):readerKeys(env);
+ if(!keys)return false;
  const digest=async s=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
  const actual=await digest(token);
  let match=0;

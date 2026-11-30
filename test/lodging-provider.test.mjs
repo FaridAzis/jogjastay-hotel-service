@@ -572,3 +572,23 @@ test('primary payment failure rolls back both receipts and releases all partner 
  assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_recovery WHERE booking_id=?').get(id).n,0);
 });
+
+test('canonical event capability requires dedicated reader and ready journal',async t=>{
+ const f=fixture(t),reader=key();
+ f.env.BOOKING_EVENT_FEED_KEYS='transport:'+reader;
+ assert.equal((await f.call('/interop/capabilities')).data.bookingEvents,undefined);
+ f.env.BOOKING_EVENT_CANONICAL_ENABLED='true';
+ const cap=await f.call('/interop/capabilities');
+ assert.equal(cap.data.contract,'0.2.0');assert.equal(cap.data.bookingEvents,true);
+ assert.equal((await f.call('/interop/booking-events',{token:reader})).status,200);
+ assert.equal((await f.call('/interop/capabilities',{token:reader})).status,401);
+ assert.equal((await f.call('/interop/booking-events')).status,401);
+ f.env.BOOKING_EVENT_FEED_KEYS='transport:'+f.tokens[0];
+ assert.equal((await f.call('/interop/capabilities')).data.bookingEvents,undefined);
+ assert.equal((await f.call('/interop/booking-events')).status,401);
+ f.env.BOOKING_EVENT_FEED_KEYS='transport:'+reader+',wisata:'+reader;
+ assert.equal((await f.call('/interop/capabilities')).data.bookingEvents,undefined);
+ f.env.BOOKING_EVENT_FEED_KEYS='transport:'+reader;
+ f.db.exec('DROP TABLE canonical_booking_event_outbox');
+ assert.equal((await f.call('/interop/capabilities')).data.bookingEvents,undefined);
+});
