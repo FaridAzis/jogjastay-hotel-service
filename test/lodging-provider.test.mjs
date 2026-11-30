@@ -419,3 +419,20 @@ test('automatic recovery has durable deadline, two-minute cadence and no repeat 
  assert.ok(f.calls.slice(before).every(x=>x.startsWith('get:')));
  assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job.next_attempt_ms+120000})).processed,0);
 });
+
+
+test('automatic hotel recovery deadline escalates without guessing refund or payment failure',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-DEADLINE-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ const {originCheckout,scheduledOriginRecovery}=await import('../src/origin-checkout.mjs');
+ f.controls.expire='ticket-a';
+ await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
+ const j=db.prepare('SELECT * FROM hotel_origin_recovery WHERE booking_id=?').get(id);
+ Object.assign(f.env,{HOTEL_ORIGIN_RECOVERY_ENABLED:'true',BOOKING_EVENT_SCOPE:'staging'});
+ const before=f.calls.length;
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>j.deadline_ms})).processed,0);
+ assert.equal(db.prepare('SELECT state FROM hotel_origin_recovery WHERE booking_id=?').get(id).state,'manual_required');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_refunds WHERE booking_id=?').get(id).n,0);
+ assert.equal(f.calls.length,before);
+ assert.equal(db.prepare('SELECT payment_state FROM hotel_origin_orders WHERE booking_id=?').get(id).payment_state,'paid');
+});
