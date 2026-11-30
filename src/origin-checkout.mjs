@@ -46,7 +46,8 @@ function identity(d,i){
  return d&&validId(d.holdId)&&(!i.hold_id||d.holdId===i.hold_id)&&d.provider===i.provider&&d.externalRef===ref(i)&&d.offerId===i.offer_id&&d.resourceId===i.resource_id;
 }
 function exact(d,i){return identity(d,i)&&d.totalPrice===i.amount&&d.startDate===i.start_date&&d.endDate===i.end_date&&(d.quantity??1)===i.quantity&&d.currency==='IDR'&&d.simulation===true;}
-function terminalUnpaid(d,i){return exact(d,i)&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid';}
+function terminalUnpaid(d,i){return exact(d,i)&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid'&&!d.payment;}
+function releasedBeforePay(d,i){return identity(d,i)&&d.startDate===i.start_date&&d.endDate===i.end_date&&(d.quantity??1)===i.quantity&&d.currency==='IDR'&&d.simulation===true&&Number.isSafeInteger(d.totalPrice)&&d.totalPrice>=0&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid'&&!d.payment;}
 function proof(d,i,r){return exact(d,i)&&d.reservationState==='reserved'&&d.paymentState==='paid'&&d.payment?.method==='simulated'&&d.payment.reference===r.reference&&d.payment.amount===i.amount&&validId(d.voucher?.code);}
 const safeVoucher=d=>Object.fromEntries(Object.entries(d.voucher).filter(([k,v])=>['code','bookingId','vehicleId','roomId','hotelId','destinationName','visitDate','startDate','endDate','quantity'].includes(k)&&(typeof v==='string'&&v.length<=200||Number.isSafeInteger(v))));
 export async function originStatus(env,id){
@@ -94,7 +95,7 @@ async function abort(db,id,owner,clients,held){
   try{
    try{await clients[i.provider].release(i.hold_id,key('release',i));}catch{}
    const d=await clients[i.provider].get(i.hold_id);
-   if(!terminalUnpaid(d,i))throw Error('unknown');
+   if(!releasedBeforePay(d,i))throw Error('unknown');
    await change(db,id,i,owner,{state:'RELEASED'});
   }catch(e){if(e.code==='CLAIM_LOST')throw e;await change(db,id,i,owner,{state:'RELEASE_UNKNOWN'});}
  }
@@ -132,7 +133,8 @@ export async function originCheckout(env,b,input){
    if(!identity(d,i)||d.reservationState!=='awaiting_payment')throw Error('unknown hold');
    i.hold_id=d.holdId;i.expires_at=typeof d.expiresAt==='string'?d.expiresAt:null;
    await change(db,id,i,owner,{state:'HELD',hold_id:i.hold_id,expires_at:i.expires_at});held.push(i);
-   if(!exact(d,i)||d.paymentState!=='unpaid'||!(Date.parse(i.expires_at)>Date.now()+30000)){
+   if(!exact(d,i)||d.paymentState!=='unpaid'||d.payment||!(Date.parse(i.expires_at)>Date.now()+30000)){
+    await change(db,id,i,owner,{error_code:d.totalPrice!==i.amount?'OFFER_CHANGED':!exact(d,i)||d.paymentState!=='unpaid'||d.payment?'INVALID_HOLD_PROOF':'HOLD_EXPIRED'});
     await abort(db,id,owner,clients,held);return originStatus(env,id);
    }
   }catch(e){
@@ -177,10 +179,10 @@ export async function reconcileOrigin(env,id){
   if(!i.hold_id){await change(db,id,i,owner,{state:i.state==='NOT_STARTED'&&r.payment_state==='unpaid'?'HOLD_FAILED':'HOLD_UNKNOWN'});continue;}
   let d;try{d=await (await api(env,i.provider)).get(i.hold_id);}catch{}
   if(r.payment_state==='paid'&&proof(d,i,r))await change(db,id,i,owner,{state:'CONFIRMED',voucher:JSON.stringify(safeVoucher(d)),error_code:null});
-  else if(terminalUnpaid(d,i))await change(db,id,i,owner,{state:r.payment_state==='paid'?'CONFIRM_FAILED':'RELEASED'});
+  else if(r.payment_state==='paid'?terminalUnpaid(d,i):releasedBeforePay(d,i))await change(db,id,i,owner,{state:r.payment_state==='paid'?'CONFIRM_FAILED':'RELEASED'});
   else await change(db,id,i,owner,{state:r.payment_state==='paid'?'CONFIRM_UNKNOWN':'HOLD_UNKNOWN'});
  }
- const items=await lines(db,id),state=r.payment_state==='paid'?(items.every(i=>i.state==='CONFIRMED')?'CONFIRMED':items.some(i=>i.state==='CONFIRM_FAILED')?'PARTIAL':'UNKNOWN'):(items.every(i=>['HOLD_FAILED','RELEASED'].includes(i.state))?'REVIEW_REQUIRED':'UNKNOWN_BEFORE_PAYMENT');
+ const items=await lines(db,id),state=r.payment_state==='paid'?(items.every(i=>i.state==='CONFIRMED')?'CONFIRMED':items.some(i=>i.state==='CONFIRM_UNKNOWN')?'UNKNOWN':items.some(i=>i.state==='CONFIRM_FAILED')?'PARTIAL':'UNKNOWN'):(items.every(i=>['HOLD_FAILED','RELEASED'].includes(i.state))?'REVIEW_REQUIRED':'UNKNOWN_BEFORE_PAYMENT');
  await finish(db,id,owner,state);return originStatus(env,id);
 }
 

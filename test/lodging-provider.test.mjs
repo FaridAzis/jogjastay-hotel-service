@@ -205,7 +205,7 @@ function originFixture(t){
   const f=fixture(t);let seq=0;const holds=new Map(),calls=[],traces=[];
   const dayA=day(20),dayB=day(21);
   const picks=[{provider:'transport',offerId:'vehicle-a',resourceId:'V-1',startDate:dayA,endDate:dayB,quantity:1,expectedTotalPrice:300000},{provider:'wisata',offerId:'ticket-a',resourceId:'1',startDate:dayA,endDate:dayA,quantity:2,expectedTotalPrice:40000},{provider:'wisata',offerId:'ticket-b',resourceId:'2',startDate:dayB,endDate:dayB,quantity:1,expectedTotalPrice:50000}];
-  const controls={reject:null,lost:null,expire:null};
+  const controls={reject:null,lost:null,expire:null,priceChange:null};
   const adapter=peer=>({async fetch(req){
     const p=new URL(req.url).pathname.split('/api/v1/interop/')[1];
     traces.push({traceparent:req.headers.get('traceparent'),correlation:req.headers.get('X-Correlation-ID')});
@@ -215,7 +215,7 @@ function originFixture(t){
       const b=await req.json(),pick=picks.find(i=>i.offerId===b.offerId);calls.push('hold:'+b.offerId);
       if(controls.reject===b.offerId)return json({code:'NOT_AVAILABLE'},409);
       assert.ok(pick);assert.equal(b.quantity,pick.quantity);
-      const h={provider:peer,holdId:'H-'+(++seq),externalRef:b.externalRef,offerId:b.offerId,resourceId:pick.resourceId,startDate:pick.startDate,endDate:pick.endDate,quantity:pick.quantity,totalPrice:pick.expectedTotalPrice,currency:'IDR',simulation:true,expiresAt:new Date(Date.now()+900000).toISOString(),reservationState:'awaiting_payment',paymentState:'unpaid',withDriver:false};
+      const h={provider:peer,holdId:'H-'+(++seq),externalRef:b.externalRef,offerId:b.offerId,resourceId:pick.resourceId,startDate:pick.startDate,endDate:pick.endDate,quantity:pick.quantity,totalPrice:pick.expectedTotalPrice+(controls.priceChange===b.offerId?1:0),currency:'IDR',simulation:true,expiresAt:new Date(Date.now()+900000).toISOString(),reservationState:'awaiting_payment',paymentState:'unpaid',withDriver:false};
       holds.set(h.holdId,h);return json(h,201);
     }
     const [,id,action]=p.split('/'),h=holds.get(id);
@@ -502,4 +502,17 @@ test('provider cancellation monitor joins canonical correlation through owned ho
  const log=await f.call('/interop/log?correlationId='+correlation,{token:secret});
  assert.equal(log.status,200);assert.ok(log.data.logs.some(r=>r.operation==='CANCEL'&&r.after_json.refundAmount===0));
  assert.equal((await f.call('/interop/log')).status,401);
+});
+
+test('one-rupiah price drift stops payment and verifies release of the actual unpaid hold',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-PRICE-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ f.controls.priceChange='ticket-a';
+ const {originCheckout}=await import('../src/origin-checkout.mjs');
+ const view=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks});
+ assert.equal(view.status,'REVIEW_REQUIRED',JSON.stringify(view));assert.equal(view.order.paymentState,'unpaid');
+ assert.ok(view.addons.some(x=>x.errorCode==='OFFER_CHANGED'&&x.state==='RELEASED'));
+ assert.ok([...f.holds.values()].every(h=>h.reservationState==='cancelled'&&h.paymentState==='unpaid'));
+ assert.ok(!f.calls.some(x=>x.startsWith('confirm:')));
+ assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
 });
