@@ -1338,6 +1338,26 @@ function showOriginReceipt(id,email,result){
   if(order.refundedTotal>0){const note=document.createElement('p');note.textContent='Refund simulasi: '+rupiah(order.refundedTotal)+' · Neto dibayar: '+rupiah(order.netPaid);back.before(note);}
   for(const item of result.addons.filter(i=>i.refund)){const note=document.createElement('p');note.textContent='Refund '+item.provider+': '+rupiah(item.refund.amount)+' · '+item.refund.reference;back.before(note);}
   if(refundable.length){const btn=document.createElement('button');btn.className='btn btn-light btn-block';btn.textContent='Refund simulasi layanan gagal';back.before(btn);btn.onclick=async()=>{if(!confirm('Catat refund simulasi untuk layanan gagal yang tidak teralokasi? Kamar dan layanan terkonfirmasi tetap berlaku.'))return;btn.disabled=true;try{const out=await api('/hotel-bookings/'+encodeURIComponent(id)+'/origin-refund',{method:'POST',headers:{'Content-Type':'application/json',...bookingHeaders(email)},body:JSON.stringify({consent:true,itemIds:refundable.map(i=>i.itemId)})});showOriginReceipt(id,email,out);}catch(e){toast(e.message,false);btn.disabled=false;}};}
+  const cancellable=result.addons.filter(i=>i.cancelEligible===true);
+  if(cancellable.length||order.cancelAllEligible){
+    const pane=document.createElement('section');pane.className='checkout-cost';
+    const heading=document.createElement('h3');heading.textContent='Pembatalan dan refund simulasi';pane.append(heading);
+    const note=document.createElement('p');note.textContent='Nominal refund add-on mengikuti kebijakan penyedia dan hanya dicatat setelah ada bukti. Pembatalan tidak dapat dibatalkan kembali.';pane.append(note);
+    const selected=[];
+    for(const line of cancellable){
+      const label=document.createElement('label');label.className='interest-check';
+      const cb=document.createElement('input');cb.type='checkbox';const name=document.createElement('span');
+      name.textContent=line.provider+' · '+rupiah(line.totalPrice)+(line.cancellationState?' · '+line.cancellationState:'');
+      label.append(cb,name);pane.append(label);selected.push({cb,line});
+    }
+    const action=async(btn,path,body)=>{btn.disabled=true;try{const out=await api('/hotel-bookings/'+encodeURIComponent(id)+path,{method:'POST',headers:{'Content-Type':'application/json',...bookingHeaders(email)},body:JSON.stringify(body)});showOriginReceipt(id,email,out);}catch(e){toast(e.message,false);btn.disabled=false;}};
+    if(selected.length){const btn=document.createElement('button');btn.type='button';btn.className='btn btn-light btn-block';btn.textContent='Batalkan layanan terpilih';
+      btn.onclick=()=>{const itemIds=selected.filter(x=>x.cb.checked).map(x=>x.line.itemId);if(!itemIds.length){toast('Pilih layanan terlebih dahulu.',false);return;}if(confirm('Batalkan layanan terpilih? Refund mengikuti kebijakan masing-masing provider.'))void action(btn,'/origin-cancel',{consent:true,itemIds});};pane.append(btn);}
+    if(order.cancelAllEligible){const btn=document.createElement('button');btn.type='button';btn.className='btn btn-light btn-block';btn.textContent='Batalkan seluruh pesanan';
+      const estimate=document.createElement('p');estimate.textContent='Estimasi refund kamar: '+rupiah(order.primaryRefundEstimate)+'. Refund add-on mengikuti kebijakan provider.';pane.append(estimate);
+      btn.onclick=()=>{if(confirm('Batalkan kamar dan semua layanan tersisa? Estimasi refund kamar '+rupiah(order.primaryRefundEstimate)+'. Refund add-on mengikuti kebijakan provider.'))void action(btn,'/origin-cancel-all',{consent:true,cancelAll:true});};pane.append(btn);}
+    back.before(pane);
+  }
   $('#originReceiptBack').onclick=()=>{closeModal();lookup(id,email,true);};
   const retry=$('#originReconcile');if(retry)retry.onclick=async()=>{retry.disabled=true;try{const d=await api('/hotel-bookings/'+encodeURIComponent(id)+'/origin-reconcile',{method:'POST',headers:bookingHeaders(email)});showOriginReceipt(id,email,d);}catch(e){toast(e.message,false);retry.disabled=false;}};
 }

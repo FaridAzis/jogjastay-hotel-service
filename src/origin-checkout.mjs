@@ -73,21 +73,25 @@ export async function originStatus(env,id){
   const c=byItem.get(i.itemId);if(!c)continue;
   i.cancellationState=c.state;i.cancellationError=c.error_code;
   if(c.state==='done')Object.assign(i,{state:'CANCELLED',reservationState:'cancelled',paymentState:c.payment_state,refundState:c.refund_amount?'done':'none',refund:{amount:c.refund_amount,reference:c.reference},settlementState:c.refund_amount?'reversed':'allocated',settlementReversedAmount:c.refund_amount,voucher:null,refundEligible:false});
-  else if(c.armed&&c.state==='pending_confirmation')i.voucher=null;
+  else if(c.armed&&c.state!=='done')i.voucher=null;
  }
  const primary=await one(env.DB,'SELECT * FROM hotel_origin_primary_cancellations WHERE booking_id=?',id);
+ const canCancel=env.HOTEL_ORIGIN_CANCEL_ENABLED==='true'&&primary?.state!=='done'&&await cancellationEligible(env.DB,r,rawItems);
+ const local=canCancel?await one(env.DB,'SELECT * FROM bookings WHERE id=?',id):null;
+ const primaryPolicy=local&&local.status==='confirmed'&&local.source==='website'&&local.payment_status==='paid'&&local.paid_amount===r.room_total&&local.total_price===r.room_total?cancellation(local):null;
+ if(canCancel)for(const i of items)if(i.state==='CONFIRMED')i.cancelEligible=true;
  const primaryRefund=primary?.state==='done'?primary.refund_amount:0;
  const reversed=primaryRefund+cancelled.filter(c=>c.state==='done').reduce((n,c)=>n+c.refund_amount,0);
  const refundedTotal=refunded.reduce((n,i)=>n+i.amount,0)+reversed;
  const allocated=(r.payment_state==='paid'?r.room_total-primaryRefund:0)+items.filter(i=>['CONFIRMED','CANCELLED'].includes(i.state)).reduce((n,i)=>n+i.totalPrice-(i.settlementReversedAmount||0),0);
  for(const i of items)i.canonical=canonicalLine(i,byItem.get(i.itemId));
- const status=primary?.state==='done'?'CANCELLED':primary?.state==='requested'?'CANCEL_PENDING':cancelled.some(c=>c.armed&&c.state==='pending_confirmation')?'CANCEL_PENDING':cancelled.some(c=>c.state==='done')?'PARTIALLY_FULFILLED':r.state;
+ const status=primary?.state==='done'?'CANCELLED':primary&&primary.state!=='done'?'CANCEL_PENDING':cancelled.some(c=>c.armed&&c.state!=='done')?'CANCEL_PENDING':cancelled.some(c=>c.state==='done')?'PARTIALLY_FULFILLED':r.state;
  const orderStatus=canonicalOrderStatus(status,items);
  const payment=r.payment_state==='paid'&&refundedTotal>0?(refundedTotal===r.total?'refunded':'partially_refunded'):r.payment_state;
  const canonical={orderStatus,paymentState:payment,settlementState:reversed>0?'reversed':r.payment_state==='paid'&&r.total===allocated+refundedTotal?'allocated':null,
  cancellationState:primary?.state==='done'?'done':primary||cancelled.some(c=>!['done','rejected'].includes(c.state))?'requested':cancelled.some(c=>c.state==='done')?'done':cancelled.length?'rejected':'none',
  refundState:status==='CANCEL_PENDING'?'pending':refundedTotal>0?'done':'none'};
- return {status,orderStatus,order:{id,simulation:true,...(r.reference.startsWith('PAY-STY-')?{correlationId:r.reference.slice(4)}:{}),canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000,...(canReview?{reviewToken:r.reference,reviewMethod:r.method}:{})},addons:items};
+ return {status,orderStatus,order:{id,simulation:true,...(r.reference.startsWith('PAY-STY-')?{correlationId:r.reference.slice(4)}:{}),canonical,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000,...(canReview?{reviewToken:r.reference,reviewMethod:r.method}:{}),...(canCancel?{cancelAllEligible:!!primaryPolicy?.allowed,primaryRefundEstimate:primaryPolicy?.allowed?primaryPolicy.refundAmount:null}:{})},addons:items};
 }
 async function change(db,id,i,owner,fields){
  const a=Object.entries(fields);

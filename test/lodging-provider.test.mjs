@@ -557,6 +557,6 @@ test('partial paid hotel basket cancels only verified remaining services after f
  assert.equal(posts,0);
  await refundOriginUnfulfilled(f.env,id,{consent:true,itemIds:[failed.itemId]});
  const done=await cancelWholeOrigin(f.env,id,{consent:true,cancelAll:true},{client});
- assert.equal(done.status,'CANCELLED');assert.equal(done.order.refundedTotal,690000);assert.equal(done.order.pendingAllocation,0);assert.equal(done.order.netPaid,150000);
+ assert.equal(done.status,'CANCELLED');assert.ok(!done.order.cancelAllEligible);assert.equal(done.order.refundedTotal,690000);assert.equal(done.order.pendingAllocation,0);assert.equal(done.order.netPaid,150000);
  assert.deepEqual(await cancelWholeOrigin(f.env,id,{consent:true,cancelAll:true},{client}),done);assert.equal(posts,1);
 });
