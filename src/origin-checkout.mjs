@@ -154,9 +154,11 @@ export async function originCheckout(env,b,input){
   if(proof(d,i,r)){await change(db,id,i,owner,{state:'CONFIRMED',voucher:JSON.stringify(safeVoucher(d))});continue;}
   const failed=terminalUnpaid(d,i);
   await change(db,id,i,owner,{state:failed?'CONFIRM_FAILED':'CONFIRM_UNKNOWN',error_code:'OUTCOME_UNKNOWN'});
-  await finish(db,id,owner,failed?'PARTIAL':'UNKNOWN');return originStatus(env,id);
+  // Other paid lines already have their own holds; do not abandon them.
  }
- await finish(db,id,owner,'CONFIRMED');return originStatus(env,id);
+ const outcomes=await lines(db,id);
+ const finalState=outcomes.every(i=>i.state==='CONFIRMED')?'CONFIRMED':outcomes.some(i=>i.state==='CONFIRM_UNKNOWN')?'UNKNOWN':'PARTIAL';
+ await finish(db,id,owner,finalState);return originStatus(env,id);
 }
 export async function reconcileOrigin(env,id){
  const db=env.DB,r=await load(db,id);if(!r||['CONFIRMED','REVIEW_REQUIRED'].includes(r.state)||r.owner&&Date.now()-r.updated_ms<=300000)return originStatus(env,id);

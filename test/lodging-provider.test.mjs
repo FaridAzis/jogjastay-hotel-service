@@ -385,3 +385,15 @@ test('canonical order and sync evidence stay separate from uncertain outcomes',a
  const result=await bookingSyncView(env,{clock:()=>300000});assert.equal(result.transport.syncState,'lagging');assert.equal(result.wisata.syncState,'failed');
  assert.deepEqual(await bookingSyncView({...env,BOOKING_EVENT_SYNC_ENABLED:'false'}),{});
 });
+
+test('failed first paid line does not prevent confirmation of remaining paid holds',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-CONTINUE-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ const {originCheckout}=await import('../src/origin-checkout.mjs');
+ f.controls.expire='vehicle-a';
+ const result=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks});
+ assert.equal(result.status,'PARTIAL');assert.equal(result.addons.filter(x=>x.state==='CONFIRMED').length,2);
+ assert.equal(result.addons.find(x=>x.provider==='transport').state,'CONFIRM_FAILED');
+ assert.equal(f.calls.filter(x=>x.startsWith('confirm:')).length,3);
+ assert.equal(new Set([...f.holds.values()].filter(x=>x.payment).map(x=>x.payment.reference)).size,1);
+});
