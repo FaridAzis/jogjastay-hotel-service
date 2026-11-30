@@ -10,6 +10,7 @@ on:
       - 'src/booking-events.mjs'
       - 'test/booking-events.test.mjs'
       - 'db/schema.sql'
+      - 'db/migrations/014_origin_primary_cancellations.sql'
       - 'db/migrations/013_origin_cancellations.sql'
       - 'db/migrations/012_canonical_booking_events.sql'
       - 'db/migrations/011_booking_event_sync_state.sql'

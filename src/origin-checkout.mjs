@@ -1,5 +1,5 @@
 // Origin-owned single simulated checkout on an existing unpaid website room.
-import {ApiError,METHODS} from './logic.mjs';
+import {ApiError,METHODS,cancellation} from './logic.mjs';
 import {transportInterop} from './interop.mjs';
 import {wisataInterop} from './wisata-checkout.mjs';
 const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
@@ -58,11 +58,13 @@ export async function originStatus(env,id){
   if(c.state==='done')Object.assign(i,{state:'CANCELLED',reservationState:'cancelled',paymentState:c.payment_state,refundState:c.refund_amount?'done':'none',refund:{amount:c.refund_amount,reference:c.reference},settlementState:c.refund_amount?'reversed':'allocated',settlementReversedAmount:c.refund_amount,voucher:null,refundEligible:false});
   else if(c.armed&&c.state==='pending_confirmation')i.voucher=null;
  }
- const reversed=cancelled.filter(c=>c.state==='done').reduce((n,c)=>n+c.refund_amount,0);
+ const primary=await one(env.DB,'SELECT * FROM hotel_origin_primary_cancellations WHERE booking_id=?',id);
+ const primaryRefund=primary?.state==='done'?primary.refund_amount:0;
+ const reversed=primaryRefund+cancelled.filter(c=>c.state==='done').reduce((n,c)=>n+c.refund_amount,0);
  const refundedTotal=refunded.reduce((n,i)=>n+i.amount,0)+reversed;
- const allocated=(r.payment_state==='paid'?r.room_total:0)+items.filter(i=>['CONFIRMED','CANCELLED'].includes(i.state)).reduce((n,i)=>n+i.totalPrice-(i.settlementReversedAmount||0),0);
- const status=cancelled.some(c=>c.armed&&c.state==='pending_confirmation')?'CANCEL_PENDING':cancelled.some(c=>c.state==='done')?'PARTIALLY_FULFILLED':r.state;
- return {status,order:{id,simulation:true,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
+ const allocated=(r.payment_state==='paid'?r.room_total-primaryRefund:0)+items.filter(i=>['CONFIRMED','CANCELLED'].includes(i.state)).reduce((n,i)=>n+i.totalPrice-(i.settlementReversedAmount||0),0);
+ const status=primary?.state==='done'?'CANCELLED':primary?.state==='requested'?'CANCEL_PENDING':cancelled.some(c=>c.armed&&c.state==='pending_confirmation')?'CANCEL_PENDING':cancelled.some(c=>c.state==='done')?'PARTIALLY_FULFILLED':r.state;
+ return {status,order:{id,simulation:true,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,primaryCancellation:primary?{state:primary.state,refundAmount:primary.refund_amount,paymentState:primary.payment_state,reference:primary.reference,errorCode:primary.error_code}:null,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
 }
 async function change(db,id,i,owner,fields){
  const a=Object.entries(fields);
@@ -249,5 +251,32 @@ export async function cancelOriginAddons(env,id,input,{client=cancellationClient
    await save(armed?'pending_confirmation':e.code==='CANCEL_NOT_ALLOWED'?'rejected':'pending_confirmation',e.code==='CANCEL_NOT_ALLOWED'?'CANCEL_NOT_ALLOWED':'OUTCOME_UNKNOWN');
   }
  }
+ return originStatus(env,id);
+}
+
+
+export async function cancelWholeOrigin(env,id,input,{client=cancellationClient}={}){
+ if(env.HOTEL_ORIGIN_CANCEL_ENABLED!=='true')fail(503,'CANCEL_DISABLED','Pembatalan keranjang belum aktif.');
+ if(input?.consent!==true||input.cancelAll!==true)fail(400,'INVALID_CANCEL','Konfirmasi pembatalan seluruh keranjang wajib.');
+ const db=env.DB,r=await load(db,id),existing=await one(db,'SELECT * FROM hotel_origin_primary_cancellations WHERE booking_id=?',id);
+ if(existing?.state==='done')return originStatus(env,id);
+ const eligible=b=>b&&b.source==='website'&&b.status==='confirmed'&&b.payment_status==='paid'&&b.total_price===r.room_total&&b.paid_amount===r.room_total&&cancellation(b).allowed;
+ const booking=await one(db,'SELECT * FROM bookings WHERE id=?',id),items=await lines(db,id);
+ if(!r||r.state!=='CONFIRMED'||r.payment_state!=='paid'||r.owner||!items.length||items.some(i=>i.state!=='CONFIRMED'||!i.hold_id)||!eligible(booking))fail(409,'PRIMARY_CANCEL_NOT_ALLOWED','Reservasi utama belum dapat dibatalkan.');
+ const reference='REF-'+(await hash(id+':primary-cancel')).slice(0,48);
+ await run(db,`INSERT INTO hotel_origin_primary_cancellations(booking_id,reference,state) VALUES(?,?,'requested')
+ ON CONFLICT(booking_id) DO UPDATE SET state='requested',error_code=NULL WHERE state<>'done'`,id,reference);
+ await cancelOriginAddons(env,id,{consent:true,itemIds:items.map(i=>i.item_id)},{client});
+ const journal=await all(db,'SELECT item_id,state FROM hotel_origin_cancellations WHERE booking_id=?',id);
+ if(items.some(i=>!journal.some(j=>j.item_id===i.item_id&&j.state==='done')))return originStatus(env,id);
+ const current=await one(db,'SELECT * FROM bookings WHERE id=?',id);
+ if(!eligible(current)){
+  if((await one(db,'SELECT state FROM hotel_origin_primary_cancellations WHERE booking_id=?',id))?.state==='done')return originStatus(env,id);
+  await run(db,"UPDATE hotel_origin_primary_cancellations SET state='manual_required',error_code='PRIMARY_POLICY_CHANGED' WHERE booking_id=? AND state<>'done'",id);
+  return originStatus(env,id);
+ }
+ const amount=cancellation(current).refundAmount,payment=amount===r.room_total?'refunded':amount>0?'partially_refunded':'paid';
+ // Trigger guards all live evidence and atomically updates the booking.
+ await run(db,"UPDATE hotel_origin_primary_cancellations SET state='done',refund_amount=?,payment_state=?,error_code=NULL WHERE booking_id=? AND state='requested'",amount,payment,id);
  return originStatus(env,id);
 }

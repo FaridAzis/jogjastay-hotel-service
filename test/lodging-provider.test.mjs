@@ -356,3 +356,22 @@ test('hotel origin cancellation reuses request after timeout and reverses only v
  const second=await cancelOriginAddons(f.env,id,input,{client});assert.equal(second.status,'PARTIALLY_FULFILLED');assert.deepEqual(calls[0],calls[1]);assert.equal(second.order.refundedTotal,150);assert.equal(second.order.allocatedTotal,250);assert.equal(second.order.pendingAllocation,0);assert.equal(second.order.netPaid,250);
  await cancelOriginAddons(f.env,id,input,{client});assert.equal(calls.length,2);
 });
+
+
+test('whole hotel basket cancellation waits for all provider evidence and atomically refunds room',async t=>{
+ const f=fixture(t),db=f.db,id='WHOLE-QA',iid='item-whole-fixture';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,check_in_date,check_out_date,total_price,payment_status,paid_amount) VALUES(?,?,?,?,?,?,?,'paid',?)").run(id,f.room.hotel_id,f.room.id,'Fixture',day(10),day(12),100,100);
+ db.prepare("INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,reference,method,room_total,total,payment_state,updated_ms) VALUES(?,?,'CONFIRMED','PAY-QA','simulated',100,400,'paid',0)").run(id,'fp');
+ db.prepare("INSERT INTO hotel_origin_items(booking_id,item_id,provider,offer_id,resource_id,start_date,end_date,quantity,amount,state,hold_id,voucher) VALUES(?,?,'transport','offer','car',?,?,1,300,'CONFIRMED','H-1','{\"code\":\"V-1\"}')").run(id,iid,day(10),day(11));
+ const {cancelWholeOrigin}=await import('../src/origin-checkout.mjs');
+ const d={holdId:'H-1',provider:'transport',externalRef:'JSB-'+iid,offerId:'offer',resourceId:'car',totalPrice:300,startDate:day(10),endDate:day(11),quantity:1,currency:'IDR',simulation:true,reservationState:'reserved',paymentState:'paid',payment:{method:'simulated',reference:'PAY-QA',amount:300},voucher:{code:'V-1'}};
+ let supported=false,posts=0;
+ const client=async()=>({cap:{cancelSupported:supported},get:async()=>({...d}),cancel:async()=>{posts++;Object.assign(d,{reservationState:'cancelled',paymentState:'partially_refunded',refundAmount:150});return {reservationState:'cancelled',paymentState:'partially_refunded',refundAmount:150};}});
+ f.env.HOTEL_ORIGIN_CANCEL_ENABLED='true';
+ const input={consent:true,cancelAll:true};
+ const first=await cancelWholeOrigin(f.env,id,input,{client});assert.equal(first.status,'CANCEL_PENDING');assert.equal(posts,0);assert.equal(db.prepare('SELECT status FROM bookings WHERE id=?').get(id).status,'confirmed');
+ supported=true;
+ const done=await cancelWholeOrigin(f.env,id,input,{client});assert.equal(done.status,'CANCELLED');assert.equal(done.order.refundedTotal,250);assert.equal(done.order.allocatedTotal,150);assert.equal(done.order.pendingAllocation,0);
+ assert.equal(db.prepare('SELECT status FROM bookings WHERE id=?').get(id).status,'cancelled');
+ assert.deepEqual(await cancelWholeOrigin(f.env,id,input,{client}),done);assert.equal(posts,1);
+});
