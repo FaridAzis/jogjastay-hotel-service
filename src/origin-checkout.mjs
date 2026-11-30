@@ -134,6 +134,7 @@ export async function originCheckout(env,b,input){
   retry=true;
  }else if(from!==undefined)fail(409,'REVIEW_NOT_ELIGIBLE','Pesanan belum memiliki revisi.');
  if(reviewEnabled(env)&&!await reviewReady(db))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi review belum siap.');
+ if(!await one(db,"SELECT name FROM sqlite_master WHERE type='trigger' AND name='hotel_origin_pay_v1'"))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi pembayaran atomik belum siap.');
  // Apply the new limit only to new baskets; historical orders retain their replay semantics.
  if(['transport','wisata'].some(p=>x.addons.filter(i=>i.provider===p).length>3))fail(400,'INVALID_BASKET','Maksimal tiga layanan tambahan per jenis.');
  if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
@@ -186,15 +187,18 @@ export async function originCheckout(env,b,input){
   }
  }
  if(held.some(i=>!(Date.parse(i.expires_at)>Date.now()+30000))){await abort(db,id,owner,clients,held);return originStatus(env,id);}
- // One atomic D1 batch records room payment and gross simulated basket payment.
- const paidAt=new Date().toISOString();
- const out=await db.batch([
-  stmt(db,`UPDATE bookings SET payment_status='paid',payment_method=?,paid_amount=total_price,paid_at=?
-   WHERE id=? AND status='confirmed' AND payment_status='unpaid' AND total_price=? AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND owner=? AND payment_state='unpaid')
-   AND NOT EXISTS(SELECT 1 FROM hotel_origin_items WHERE booking_id=? AND (state<>'HELD' OR expires_at<=?))`,x.method,paidAt,id,b.total_price,id,owner,id,new Date(Date.now()+30000).toISOString()),
-  stmt(db,`UPDATE hotel_origin_orders SET state='PAID_CONFIRMING',payment_state='paid',updated_ms=? WHERE booking_id=? AND owner=? AND EXISTS(SELECT 1 FROM bookings WHERE id=? AND status='confirmed' AND payment_status='paid' AND paid_at=?)`,Date.now(),id,owner,id,paidAt)
- ]);
- if(!out[0].meta.changes||!out[1].meta.changes){if(out[0].meta.changes||out[1].meta.changes)fail(503,'PAYMENT_UNKNOWN','Pembayaran perlu diperiksa.');await abort(db,id,owner,clients,held);return originStatus(env,id);}
+ // The DB trigger validates room, amount and all holds and writes the room receipt
+ // in the same statement as the durable basket payment. No partial local commit.
+ try{
+  const paid=await run(db,"UPDATE hotel_origin_orders SET state='PAID_CONFIRMING',payment_state='paid',updated_ms=? WHERE booking_id=? AND owner=? AND payment_state='unpaid'",Date.now(),id,owner);
+  if(!paid.meta.changes)throw Error('payment claim lost');
+ }catch{
+  const current=await load(db,id),room=await one(db,'SELECT payment_status FROM bookings WHERE id=?',id);
+  if(current?.owner===owner&&current.payment_state==='unpaid'&&room?.payment_status==='unpaid'){
+   await abort(db,id,owner,clients,held);return originStatus(env,id);
+  }
+  fail(503,'PAYMENT_UNKNOWN','Pembayaran perlu diperiksa; jangan bayar ulang.');
+ }
  r=await load(db,id);
  for(const i of held){
   await change(db,id,i,owner,{state:'CONFIRM_PENDING'});

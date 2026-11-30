@@ -15,6 +15,7 @@ on:
       - 'db/migrations/017_interop_log.sql'
       - 'db/migrations/018_origin_review.sql'
       - 'db/migrations/019_partial_origin_cancel.sql'
+      - 'db/migrations/020_atomic_origin_payment.sql'
       - 'src/interop-log.mjs'
       - 'db/migrations/014_origin_primary_cancellations.sql'
       - 'db/migrations/013_origin_cancellations.sql'

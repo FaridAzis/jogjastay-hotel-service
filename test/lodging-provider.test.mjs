@@ -560,3 +560,15 @@ test('partial paid hotel basket cancels only verified remaining services after f
  assert.equal(done.status,'CANCELLED');assert.ok(!done.order.cancelAllEligible);assert.equal(done.order.refundedTotal,690000);assert.equal(done.order.pendingAllocation,0);assert.equal(done.order.netPaid,150000);
  assert.deepEqual(await cancelWholeOrigin(f.env,id,{consent:true,cancelAll:true},{client}),done);assert.equal(posts,1);
 });
+
+test('primary payment failure rolls back both receipts and releases all partner holds',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-PRIMARY-FAIL-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ db.exec("CREATE TRIGGER qa_reject_origin_payment AFTER UPDATE OF payment_state ON hotel_origin_orders WHEN NEW.payment_state='paid' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
+ const {originCheckout}=await import('../src/origin-checkout.mjs');
+ const out=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks});
+ assert.equal(out.status,'REVIEW_REQUIRED');assert.equal(out.order.paymentState,'unpaid');
+ assert.ok(out.addons.every(i=>i.state==='RELEASED'));assert.ok(!f.calls.some(x=>x.startsWith('confirm:')));
+ assert.equal(db.prepare('SELECT payment_status FROM bookings WHERE id=?').get(id).payment_status,'unpaid');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_recovery WHERE booking_id=?').get(id).n,0);
+});
