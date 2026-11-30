@@ -1,5 +1,5 @@
 // JogjaStay-owned consumer for the existing six-operation Wisata Contract 0.2.
-import {ApiError,safePublicUrl} from './logic.mjs';
+import {supportsInteropContract,ApiError,safePublicUrl} from './logic.mjs';
 const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
 const one=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -41,7 +41,7 @@ export function wisataInterop(env){
  }
  async function capability(){
   const cap=await request('capabilities');
-  if(cap.contract!=='0.2.0'||cap.provider!=='wisata'||cap.holds!==true||cap.durableStorage!==true||cap.holdTtlMinutes!==15||cap.paymentSupported!==true||cap.paymentMode!=='simulated'||!cap.entityTypes?.includes('tourist_attraction'))fail(503,'WISATA_NOT_READY','Provider wisata belum mendukung reservasi dan pembayaran persisten.');
+  if(!supportsInteropContract(cap.contract)||cap.provider!=='wisata'||cap.holds!==true||cap.durableStorage!==true||cap.holdTtlMinutes!==15||cap.paymentSupported!==true||cap.paymentMode!=='simulated'||!cap.entityTypes?.includes('tourist_attraction'))fail(503,'WISATA_NOT_READY','Provider wisata belum mendukung reservasi dan pembayaran persisten.');
   if(!Array.isArray(cap.requiredCustomerFields)||cap.requiredCustomerFields.some(f=>!['name','email','phone'].includes(f)))fail(503,'WISATA_NOT_READY','Kebutuhan data wisata belum sesuai.');
   return cap;
  }

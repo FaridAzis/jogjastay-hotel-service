@@ -1,5 +1,5 @@
 // Server-only draft adapter. Compare wire shape with the master Contract 0.2 before merge.
-import {ApiError} from './logic.mjs';
+import {supportsInteropContract,ApiError} from './logic.mjs';
 const PROD = 'https://jogjatrans-service.jogjawisata.workers.dev';
 const STAGE = 'https://jogjatrans-interop-02.jogjawisata.workers.dev';
 const LOOPBACK = new Set(['localhost','127.0.0.1','[::1]']);
@@ -74,7 +74,7 @@ export function transportInterop(env){
     return data;
   }
   return {
-    async getCapabilities(){const d=await request('capabilities');if(d.contract!=='0.2.0'||d.provider!=='transport'||d.holds!==true||d.durableStorage!==true||d.holdTtlMinutes!==15||!d.entityTypes?.includes('vehicle_rental'))fail(503,'TRANSPORT_NOT_READY','Kontrak rental belum siap.');return d;},
+    async getCapabilities(){const d=await request('capabilities');if(!supportsInteropContract(d.contract)||d.provider!=='transport'||d.holds!==true||d.durableStorage!==true||d.holdTtlMinutes!==15||!d.entityTypes?.includes('vehicle_rental'))fail(503,'TRANSPORT_NOT_READY','Kontrak rental belum siap.');return d;},
     async getOffers(query){const d=await request('offers',{query});if(d.provider!=='transport'||!Array.isArray(d.offers))fail(502,'TRANSPORT_BAD_RESPONSE','Penawaran kendaraan tidak valid.');return d.offers.filter(v=>idValid(v.resourceId)&&typeof v.offerId==='string'&&v.offerId.length<=400&&typeof v.name==='string'&&v.provider==='transport'&&v.entityType==='vehicle_rental'&&v.startDate===query.startDate&&v.endDate===query.endDate&&v.type===query.type&&String(v.withDriver)===query.withDriver&&v.currency==='IDR'&&v.priceType==='SIMULATED'&&v.simulation===true&&Number.isSafeInteger(v.totalPrice)&&v.totalPrice>=0&&Number.isSafeInteger(v.unitsAvailable)&&v.unitsAvailable>0&&Date.parse(v.expiresAt)>now()).map(v=>({id:v.resourceId,offerId:v.offerId,name:v.name,type:v.type,withDriver:v.withDriver,startDate:v.startDate,endDate:v.endDate,totalPrice:v.totalPrice,unitsAvailable:v.unitsAvailable,seats:v.seats,currency:'IDR',priceType:'SIMULATED',simulation:true,expiresAt:v.expiresAt}));},
     async createHold(body,key){return status(await request('holds',{method:'POST',body,key}));},
     async confirmHold(id,key,payment){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/confirm',{method:'POST',key,...(payment?{body:{payment}}:{})}));},

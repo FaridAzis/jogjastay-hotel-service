@@ -1,5 +1,7 @@
 name: PM preflight - JogjaStay regression
 on:
+  pull_request:
+    branches: [prep/pm-030-baseline]
   push:
     branches: [prep/pm-030-baseline]
     paths:
