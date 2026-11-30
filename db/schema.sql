@@ -352,3 +352,12 @@ BEGIN
  VALUES('booking.changed',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,CASE WHEN NEW.status='cancelled' THEN 'cancelled' ELSE 'reserved' END,CASE WHEN OLD.status='cancelled' THEN 'cancelled' ELSE 'reserved' END,CASE WHEN NEW.payment_status IN ('unpaid','paid','failed','refunded','partially_refunded','not_applicable') THEN NEW.payment_status ELSE NULL END,strftime('%Y-%m-%dT%H:%M:%fZ','now'),OLD.check_in_date);
 END;
 
+
+CREATE TABLE IF NOT EXISTS hotel_origin_cancellations (
+ booking_id TEXT NOT NULL, item_id TEXT NOT NULL,
+ cancel_key TEXT NOT NULL UNIQUE, reference TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('requested','pending_confirmation','done','rejected','manual_required')),
+ armed INTEGER NOT NULL DEFAULT 0, owner TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+ refund_amount INTEGER CHECK(refund_amount IS NULL OR refund_amount>=0), payment_state TEXT, error_code TEXT,
+ PRIMARY KEY(booking_id,item_id), FOREIGN KEY(booking_id,item_id) REFERENCES hotel_origin_items(booking_id,item_id)
+);

@@ -34,7 +34,7 @@ export function wisataInterop(env){
   }catch{fail(503,'WISATA_RESULT_UNKNOWN','Status wisata belum dapat dipastikan. Gunakan pilihan yang sama untuk mencoba lagi.');}
   if(!res.ok){
    const code=typeof data.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(data.code)?data.code:'WISATA_RESULT_UNKNOWN';
-   if([400,401,403,404,409,415,422].includes(res.status)&&['INVALID_OFFER','NOT_AVAILABLE','CONSENT_REQUIRED','INVALID_PAYMENT','HOLD_EXPIRED','HOLD_RELEASED','ALREADY_CONFIRMED','NOT_FOUND','UNAUTHORIZED','INVALID_CUSTOMER','INVALID_QUANTITY','IDEMPOTENCY_CONFLICT','BAD_JSON'].includes(code))fail(res.status,code,'Permintaan wisata ditolak: '+code);
+   if([400,401,403,404,409,415,422].includes(res.status)&&['INVALID_OFFER','NOT_AVAILABLE','CONSENT_REQUIRED','INVALID_PAYMENT','HOLD_EXPIRED','HOLD_RELEASED','ALREADY_CONFIRMED','NOT_FOUND','UNAUTHORIZED','INVALID_CUSTOMER','INVALID_QUANTITY','IDEMPOTENCY_CONFLICT','CANCEL_NOT_ALLOWED','BAD_JSON'].includes(code))fail(res.status,code,'Permintaan wisata ditolak: '+code);
    fail(503,'WISATA_RESULT_UNKNOWN','Status wisata belum dapat dipastikan. Gunakan pilihan yang sama untuk mencoba lagi.');
   }
   return data;

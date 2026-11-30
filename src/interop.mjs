@@ -39,7 +39,7 @@ const codeSafe=s=>typeof s==='string'&&/^[A-Z0-9_]{1,60}$/.test(s)?s:'TRANSPORT_
 const providerRejections = new Map([
   [400,new Set(['CONSENT_REQUIRED','BAD_JSON','INVALID_CUSTOMER','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','INVALID_EXTERNAL_REF','INVALID_REQUEST','VALIDATION_ERROR','INVALID_PAYMENT'])],
   [401,new Set(['UNAUTHORIZED','INVALID_TOKEN'])],
-  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE','IDEMPOTENCY_CONFLICT','ALREADY_CONFIRMED'])],
+  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE','IDEMPOTENCY_CONFLICT','ALREADY_CONFIRMED','CANCEL_NOT_ALLOWED'])],
   [415,new Set(['UNSUPPORTED_MEDIA_TYPE'])], [422,new Set(['INVALID_OFFER'])],
   [503,new Set(['INTEROP_NOT_CONFIGURED'])]
 ]);
@@ -79,6 +79,7 @@ export function transportInterop(env){
     async createHold(body,key){return status(await request('holds',{method:'POST',body,key}));},
     async confirmHold(id,key,payment){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/confirm',{method:'POST',key,...(payment?{body:{payment}}:{})}));},
     async releaseHold(id,key){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/release',{method:'POST',key}));},
+    async cancelHold(id,key,body){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return request('holds/'+id+'/cancel',{method:'POST',key,body});},
     async getHold(id){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id));}
   };
 }

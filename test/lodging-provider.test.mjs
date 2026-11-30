@@ -339,3 +339,20 @@ test('partner cancellation journals legacy and paid refunds, replays and restore
   f.db.exec(sql('migrations/010_lodging_cancellations.sql'));
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM lodging_cancellations').get().n,3);
 });
+
+
+test('hotel origin cancellation reuses request after timeout and reverses only verified amount',async t=>{
+ const f=fixture(t),db=f.db,id='ORIGIN-CANCEL-QA',iid='item-cancel-fixture';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,check_in_date,check_out_date,total_price,payment_status) VALUES(?,?,?,?,?,?,?,'paid')").run(id,f.room.hotel_id,f.room.id,'Fixture',day(10),day(12),100);
+ db.prepare("INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,reference,method,room_total,total,payment_state,updated_ms) VALUES(?,?,'CONFIRMED','PAY-QA','simulated',100,400,'paid',0)").run(id,'fp');
+ db.prepare("INSERT INTO hotel_origin_items(booking_id,item_id,provider,offer_id,resource_id,start_date,end_date,quantity,amount,state,hold_id,voucher) VALUES(?,?,'transport','offer','car',?,?,1,300,'CONFIRMED','H-1','{\"code\":\"V-1\"}')").run(id,iid,day(10),day(11));
+ const {cancelOriginAddons}=await import('../src/origin-checkout.mjs');
+ const d={holdId:'H-1',provider:'transport',externalRef:'JSB-'+iid,offerId:'offer',resourceId:'car',totalPrice:300,startDate:day(10),endDate:day(11),quantity:1,currency:'IDR',simulation:true,reservationState:'reserved',paymentState:'paid',payment:{method:'simulated',reference:'PAY-QA',amount:300},voucher:{code:'V-1'}};
+ const calls=[];const client=async()=>({cap:{cancelSupported:true},get:async()=>({...d}),cancel:async(h,k,b)=>{calls.push([h,k,b]);Object.assign(d,{reservationState:'cancelled',paymentState:'partially_refunded',refundAmount:150});if(calls.length===1)throw Error('timeout');return {reservationState:'cancelled',paymentState:'partially_refunded',refundAmount:150};}});
+ const input={consent:true,itemIds:[iid]};
+ await assert.rejects(cancelOriginAddons(f.env,id,input,{client}),e=>e.code==='CANCEL_DISABLED');
+ f.env.HOTEL_ORIGIN_CANCEL_ENABLED='true';
+ const first=await cancelOriginAddons(f.env,id,input,{client});assert.equal(first.status,'CANCEL_PENDING');assert.equal(first.order.refundedTotal,0);assert.equal(first.addons[0].voucher,null);
+ const second=await cancelOriginAddons(f.env,id,input,{client});assert.equal(second.status,'PARTIALLY_FULFILLED');assert.deepEqual(calls[0],calls[1]);assert.equal(second.order.refundedTotal,150);assert.equal(second.order.allocatedTotal,250);assert.equal(second.order.pendingAllocation,0);assert.equal(second.order.netPaid,250);
+ await cancelOriginAddons(f.env,id,input,{client});assert.equal(calls.length,2);
+});

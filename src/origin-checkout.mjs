@@ -50,9 +50,19 @@ export async function originStatus(env,id){
  const refunded=await all(env.DB,'SELECT item_id,amount,reference FROM hotel_origin_refunds WHERE booking_id=?',id);
  const refunds=new Map(refunded.map(v=>[v.item_id,v]));
  const items=(await lines(env.DB,id)).map(i=>({itemId:i.item_id,provider:i.provider,state:i.state,totalPrice:i.amount,voucher:i.state==='CONFIRMED'&&i.voucher?JSON.parse(i.voucher):null,paymentState:refunds.has(i.item_id)?'refunded':i.state==='CONFIRMED'?'paid':i.state==='CONFIRM_FAILED'?'unpaid':r.payment_state==='paid'?'unknown':'unpaid',errorCode:i.error_code||null,refund:refunds.has(i.item_id)?{amount:refunds.get(i.item_id).amount,reference:refunds.get(i.item_id).reference}:null,refundEligible:r.payment_state==='paid'&&!r.owner&&['PARTIAL','UNKNOWN'].includes(r.state)&&i.state==='CONFIRM_FAILED'&&!!i.hold_id&&!refunds.has(i.item_id)}));
- const refundedTotal=refunded.reduce((n,i)=>n+i.amount,0);
- const allocated=(r.payment_state==='paid'?r.room_total:0)+items.filter(i=>i.state==='CONFIRMED').reduce((n,i)=>n+i.totalPrice,0);
- return {status:r.state,order:{id,simulation:true,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
+ const cancelled=await all(env.DB,'SELECT * FROM hotel_origin_cancellations WHERE booking_id=?',id);
+ const byItem=new Map(cancelled.map(x=>[x.item_id,x]));
+ for(const i of items){
+  const c=byItem.get(i.itemId);if(!c)continue;
+  i.cancellationState=c.state;i.cancellationError=c.error_code;
+  if(c.state==='done')Object.assign(i,{state:'CANCELLED',reservationState:'cancelled',paymentState:c.payment_state,refundState:c.refund_amount?'done':'none',refund:{amount:c.refund_amount,reference:c.reference},settlementState:c.refund_amount?'reversed':'allocated',settlementReversedAmount:c.refund_amount,voucher:null,refundEligible:false});
+  else if(c.armed&&c.state==='pending_confirmation')i.voucher=null;
+ }
+ const reversed=cancelled.filter(c=>c.state==='done').reduce((n,c)=>n+c.refund_amount,0);
+ const refundedTotal=refunded.reduce((n,i)=>n+i.amount,0)+reversed;
+ const allocated=(r.payment_state==='paid'?r.room_total:0)+items.filter(i=>['CONFIRMED','CANCELLED'].includes(i.state)).reduce((n,i)=>n+i.totalPrice-(i.settlementReversedAmount||0),0);
+ const status=cancelled.some(c=>c.armed&&c.state==='pending_confirmation')?'CANCEL_PENDING':cancelled.some(c=>c.state==='done')?'PARTIALLY_FULFILLED':r.state;
+ return {status,order:{id,simulation:true,roomTotal:r.room_total,totalPrice:r.total,paymentState:r.payment_state,paymentReference:r.payment_state==='paid'?r.reference:null,allocatedTotal:allocated,pendingAllocation:r.payment_state==='paid'?r.total-allocated-refundedTotal:0,refundedTotal,settlementReversedTotal:reversed,netPaid:r.payment_state==='paid'?r.total-refundedTotal:0,processing:!!r.owner,recoveryAvailable:!r.owner||Date.now()-r.updated_ms>300000},addons:items};
 }
 async function change(db,id,i,owner,fields){
  const a=Object.entries(fields);
@@ -179,5 +189,65 @@ export async function refundOriginUnfulfilled(env,id,input){
   ops.push(stmt(db,'UPDATE hotel_origin_orders SET owner=NULL,state=?,updated_ms=? WHERE booking_id=? AND owner=?',r.state,Date.now(),id,owner));
   const result=await db.batch(ops);if(result.some(x=>!x.meta.changes))fail(409,'CLAIM_LOST','Periksa status pesanan yang sama.');
  }catch(e){await run(db,'UPDATE hotel_origin_orders SET owner=NULL,state=?,updated_ms=? WHERE booking_id=? AND owner=?',r.state,Date.now(),id,owner);throw e;}
+ return originStatus(env,id);
+}
+
+
+async function cancellationClient(env,peer){
+ if(peer==='transport'){
+  const c=transportInterop(env),cap=await c.getCapabilities();
+  return {cap,get:id=>c.getHold(id),cancel:(id,k,body)=>c.cancelHold(id,k,body)};
+ }
+ const c=wisataInterop(env),cap=await c.capability();
+ return {cap,get:id=>c.request('holds/'+id),cancel:(id,k,body)=>c.request('holds/'+id+'/cancel',{method:'POST',key:k,body})};
+}
+export function cancellationProof(d,total){
+ if(!d||d.reservationState!=='cancelled'||!Number.isSafeInteger(d.refundAmount)||d.refundAmount<0||d.refundAmount>total)return null;
+ const amount=d.refundAmount,expected=amount===total?'refunded':amount>0?'partially_refunded':'paid';
+ return d.paymentState===expected?{amount,state:expected}:null;
+}
+export async function cancelOriginAddons(env,id,input,{client=cancellationClient}={}){
+ if(env.HOTEL_ORIGIN_CANCEL_ENABLED!=='true')fail(503,'CANCEL_DISABLED','Pembatalan layanan tambahan belum aktif.');
+ if(input?.consent!==true||!Array.isArray(input.itemIds)||input.itemIds.length<1||input.itemIds.length>6||input.itemIds.some(x=>!validId(x))||new Set(input.itemIds).size!==input.itemIds.length)fail(400,'INVALID_CANCEL','Pilih layanan dan setujui pembatalan simulasi.');
+ const db=env.DB,r=await load(db,id),selected=input.itemIds.map(x=>x);
+ const byId=new Map((await lines(db,id)).map(i=>[i.item_id,i]));
+ if(!r||r.payment_state!=='paid'||r.state!=='CONFIRMED'||r.owner||selected.some(x=>byId.get(x)?.state!=='CONFIRMED'||!byId.get(x)?.hold_id))fail(409,'CANCEL_NOT_READY','Pesanan belum siap untuk pembatalan layanan.');
+ for(const iid of selected){
+  const i=byId.get(iid),owner=crypto.randomUUID(),at=Date.now(),cancelKey=key('cancel',i),reference='REF-'+(await hash(id+':cancel:'+iid)).slice(0,48);
+  const claimed=await db.batch([
+   stmt(db,`INSERT INTO hotel_origin_cancellations(booking_id,item_id,cancel_key,reference,state)
+      SELECT ?,?,?,?,'requested' WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND state='CONFIRMED' AND payment_state='paid' AND owner IS NULL)
+      ON CONFLICT(booking_id,item_id) DO NOTHING`,id,iid,cancelKey,reference,id),
+   stmt(db,`UPDATE hotel_origin_cancellations SET owner=?,lease_until=? WHERE booking_id=? AND item_id=?
+      AND state IN ('requested','pending_confirmation','manual_required','rejected') AND (owner IS NULL OR lease_until<=?)
+      AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND state='CONFIRMED' AND payment_state='paid' AND owner IS NULL)`,owner,at+120000,id,iid,at,id)
+  ]);
+  if(!claimed[1].meta.changes)continue;
+  const journal=await one(db,'SELECT * FROM hotel_origin_cancellations WHERE booking_id=? AND item_id=? AND owner=?',id,iid,owner);
+  if(!journal)continue;
+  let armed=!!journal.armed;
+  async function save(state,error=null,p=null,arm=false){
+   const out=await run(db,`UPDATE hotel_origin_cancellations SET state=?,error_code=?,refund_amount=?,payment_state=?,
+     armed=CASE WHEN ? THEN 1 ELSE armed END,owner=?,lease_until=? WHERE booking_id=? AND item_id=? AND owner=?`,
+     state,error,p?.amount??null,p?.state??null,arm?1:0,arm?owner:null,arm?Date.now()+120000:0,id,iid,owner);
+   if(!out.meta.changes)fail(409,'CLAIM_LOST','Periksa pembatalan yang sama.');
+   if(arm)armed=true;
+  }
+  try{
+   const c=await client(env,i.provider);
+   if(c.cap.cancelSupported!==true&&!armed){await save('manual_required','CANCEL_NOT_SUPPORTED');continue;}
+   const d=await c.get(i.hold_id);
+   if(!exact(d,i))throw Error('unknown identity');
+   if(!armed&&!proof(d,i,r)){await save('manual_required','PAYMENT_PROOF_REQUIRED');continue;}
+   await save('pending_confirmation',null,null,true);
+   const reply=await c.cancel(i.hold_id,journal.cancel_key,{reason:'customer_request',refund:{method:'simulated',reference:journal.reference}});
+   const p=cancellationProof(reply,i.amount),observed=await c.get(i.hold_id),verified=exact(observed,i)&&cancellationProof(observed,i.amount);
+   if(!p||!verified||p.amount!==verified.amount||p.state!==verified.state)throw Error('unknown cancellation proof');
+   await save('done',null,p);
+  }catch(e){
+   if(e.code==='CLAIM_LOST')throw e;
+   await save(armed?'pending_confirmation':e.code==='CANCEL_NOT_ALLOWED'?'rejected':'pending_confirmation',e.code==='CANCEL_NOT_ALLOWED'?'CANCEL_NOT_ALLOWED':'OUTCOME_UNKNOWN');
+  }
+ }
  return originStatus(env,id);
 }

@@ -1,6 +1,6 @@
 import {scheduledBookingEvents,bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
-import {originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
+import {originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
@@ -355,13 +355,14 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
-  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout|origin-checkout|origin-reconcile|origin-refund))?$/);
+  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout|origin-checkout|origin-reconcile|origin-refund|origin-cancel))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
-    if(['origin-checkout','origin-reconcile','origin-refund'].includes(m[2])){
+    if(['origin-checkout','origin-reconcile','origin-refund','origin-cancel'].includes(m[2])){
       if(partner||b.source!=='website')fail(403,'BOOKING_ACCESS_DENIED','Hanya pemilik pesanan website.');
       if(m[2]==='origin-checkout'&&method==='GET')return json(await originStatus(env,id));
       if(m[2]==='origin-checkout'&&method==='POST')return json(await originCheckout(env,b,await requireBody(req)));
       if(m[2]==='origin-refund'&&method==='POST')return json(await refundOriginUnfulfilled(env,id,await requireBody(req)));
+      if(m[2]==='origin-cancel'&&method==='POST')return json(await cancelOriginAddons(env,id,await requireBody(req)));
       if(m[2]==='origin-reconcile'&&method==='POST')return json(await reconcileOrigin(env,id));
     }
     if(m[2]==='rental-pay'){
