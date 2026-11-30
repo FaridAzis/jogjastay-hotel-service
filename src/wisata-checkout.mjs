@@ -1,3 +1,4 @@
+import {traceHeaders} from './trace-context.mjs';
 // JogjaStay-owned consumer for the existing six-operation Wisata Contract 0.2.
 import {supportsInteropContract,ApiError,safePublicUrl} from './logic.mjs';
 const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
@@ -26,7 +27,7 @@ export function wisataInterop(env){
   if(query)u.search=new URLSearchParams(query);
   let res,data;
   try{
-   const req=new Request(u,{method,redirect:'manual',headers:{Accept:'application/json',Authorization:'Bearer '+env.WISATA_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(6000)});
+   const req=new Request(u,{method,redirect:'manual',headers:{...traceHeaders(env.interopTrace),Accept:'application/json',Authorization:'Bearer '+env.WISATA_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(6000)});
    res=env.WISATA_SERVICE?await env.WISATA_SERVICE.fetch(req):await fetch(req);
    if(res.status>=300&&res.status<400||!res.headers.get('content-type')?.includes('application/json'))throw Error('unexpected response');
    const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('large response');

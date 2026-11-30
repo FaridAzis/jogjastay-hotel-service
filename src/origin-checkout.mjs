@@ -1,5 +1,6 @@
 // Origin-owned single simulated checkout on an existing unpaid website room.
 import {ApiError,METHODS,cancellation} from './logic.mjs';
+import {originTrace} from './trace-context.mjs';
 import {transportInterop} from './interop.mjs';
 import {wisataInterop} from './wisata-checkout.mjs';
 const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
@@ -108,8 +109,9 @@ export async function originCheckout(env,b,input){
  // Apply the new limit only to new baskets; historical orders retain their replay semantics.
  if(['transport','wisata'].some(p=>x.addons.filter(i=>i.provider===p).length>3))fail(400,'INVALID_BASKET','Maksimal tiga layanan tambahan per jenis.');
  if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
- const clients={};for(const p of new Set(x.addons.map(i=>i.provider)))clients[p]=await api(env,p);
  const canonical=env.INTEROP_CORRELATION_ENABLED==='true'?correlationId(id):null;
+ env={...env,interopTrace:await originTrace(canonical)};
+ const clients={};for(const p of new Set(x.addons.map(i=>i.provider)))clients[p]=await api(env,p);
  const reference=canonical?'PAY-'+canonical:'PAY-'+(await hash('hotel-origin:'+id)).slice(0,48);
  const total=b.total_price+x.addons.reduce((n,i)=>n+i.expectedTotalPrice,0);
  const prepared=await Promise.all(x.addons.map(async (i,index)=>({...i,item_id:canonical?canonical+'-L'+(index+1):(await hash(id+':'+i.provider+':'+i.offerId)).slice(0,40)})));
@@ -166,6 +168,7 @@ export async function originCheckout(env,b,input){
 }
 export async function reconcileOrigin(env,id){
  const db=env.DB,r=await load(db,id);if(!r||['CONFIRMED','REVIEW_REQUIRED'].includes(r.state)||r.owner&&Date.now()-r.updated_ms<=300000)return originStatus(env,id);
+ env={...env,interopTrace:await originTrace(r.reference.startsWith('PAY-STY-')?r.reference.slice(4):null)};
  const owner=crypto.randomUUID(),c=await run(db,"UPDATE hotel_origin_orders SET owner=?,state='RECOVERING',updated_ms=? WHERE booking_id=? AND owner IS ? AND updated_ms=?",owner,Date.now(),id,r.owner,r.updated_ms);
  if(!c.meta.changes)return originStatus(env,id);
  const refunded=new Set((await all(db,'SELECT item_id FROM hotel_origin_refunds WHERE booking_id=?',id)).map(i=>i.item_id));
@@ -186,6 +189,7 @@ export async function refundOriginUnfulfilled(env,id,input){
   fail(400,'INVALID_REFUND','Pilih layanan dan setujui refund simulasi.');
  const db=env.DB,r=await load(db,id);
  if(!r||r.payment_state!=='paid'||!['PARTIAL','UNKNOWN'].includes(r.state)||r.owner)fail(409,'REFUND_NOT_READY','Pesanan belum dapat direfund.');
+ env={...env,interopTrace:await originTrace(r.reference.startsWith('PAY-STY-')?r.reference.slice(4):null)};
  const existing=new Set((await all(db,'SELECT item_id FROM hotel_origin_refunds WHERE booking_id=?',id)).map(i=>i.item_id));
  const items=await lines(db,id),selected=input.itemIds.map(x=>items.find(i=>i.item_id===x));
  if(selected.some(i=>!i||!existing.has(i.item_id)&&(i.state!=='CONFIRM_FAILED'||!i.hold_id)))fail(409,'REFUND_NOT_ELIGIBLE','Layanan belum terbukti gagal dan tidak teralokasi.');
@@ -226,6 +230,7 @@ export async function cancelOriginAddons(env,id,input,{client=cancellationClient
  const db=env.DB,r=await load(db,id),selected=input.itemIds.map(x=>x);
  const byId=new Map((await lines(db,id)).map(i=>[i.item_id,i]));
  if(!r||r.payment_state!=='paid'||r.state!=='CONFIRMED'||r.owner||selected.some(x=>byId.get(x)?.state!=='CONFIRMED'||!byId.get(x)?.hold_id))fail(409,'CANCEL_NOT_READY','Pesanan belum siap untuk pembatalan layanan.');
+ env={...env,interopTrace:await originTrace(r.reference.startsWith('PAY-STY-')?r.reference.slice(4):null)};
  for(const iid of selected){
   const i=byId.get(iid),owner=crypto.randomUUID(),at=Date.now(),cancelKey=key('cancel',i),reference='REF-'+(await hash(id+':cancel:'+iid)).slice(0,48);
   const claimed=await db.batch([

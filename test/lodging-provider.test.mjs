@@ -202,12 +202,13 @@ test('payment migration additive and fail closed without receipt table',async t=
 });
 
 function originFixture(t){
-  const f=fixture(t);let seq=0;const holds=new Map(),calls=[];
+  const f=fixture(t);let seq=0;const holds=new Map(),calls=[],traces=[];
   const dayA=day(20),dayB=day(21);
   const picks=[{provider:'transport',offerId:'vehicle-a',resourceId:'V-1',startDate:dayA,endDate:dayB,quantity:1,expectedTotalPrice:300000},{provider:'wisata',offerId:'ticket-a',resourceId:'1',startDate:dayA,endDate:dayA,quantity:2,expectedTotalPrice:40000},{provider:'wisata',offerId:'ticket-b',resourceId:'2',startDate:dayB,endDate:dayB,quantity:1,expectedTotalPrice:50000}];
   const controls={reject:null,lost:null,expire:null};
   const adapter=peer=>({async fetch(req){
     const p=new URL(req.url).pathname.split('/api/v1/interop/')[1];
+    traces.push({traceparent:req.headers.get('traceparent'),correlation:req.headers.get('X-Correlation-ID')});
     const json=(v,s=200)=>Response.json(v,{status:s});
     if(p==='capabilities')return json({contract:'0.2.0',provider:peer,holds:true,durableStorage:true,holdTtlMinutes:15,paymentSupported:true,paymentMode:'simulated',entityTypes:[peer==='transport'?'vehicle_rental':'tourist_attraction'],requiredCustomerFields:['name','phone','email'],maxQuantity:20});
     if(p==='holds'){
@@ -233,7 +234,7 @@ function originFixture(t){
   Object.assign(f.env,{HOTEL_ORIGIN_CHECKOUT_ENABLED:'true',TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_SIMULATED_PAYMENT_ENABLED:'true',
     TRANSPORT_PARTNER_TOKEN:'fixture-transport-token-123456789',TRANSPORT_ORIGIN:'https://jogjatrans-service.jogjawisata.workers.dev',TRANSPORT_SERVICE:adapter('transport'),
     WISATA_INTEROP_CHECKOUT_ENABLED:'true',WISATA_INTEROP_ORIGIN:'https://wisata.example.test',WISATA_PARTNER_TOKEN:'fixture-wisata-token-123456789',WISATA_SERVICE:adapter('wisata')});
-  return {...f,picks,holds,calls,controls,db:()=>f.db};
+  return {...f,picks,holds,calls,traces,controls,db:()=>f.db};
 }
 test('Hotel origin one payment for three distinct add-ons, restart, replay and payment bypass guard',async t=>{
   const f=originFixture(t),db=f.db(),id='HB-ORIGIN-QA';
@@ -447,6 +448,17 @@ test('new opt-in origin correlation and payment reference survive replay without
  const view=await originCheckout(f.env,b,input);
  assert.equal(view.status,'CONFIRMED');assert.equal(view.order.correlationId,'STY-'+id);assert.equal(view.order.paymentReference,'PAY-STY-'+id);
  assert.deepEqual([...f.holds.values()].map(h=>h.externalRef).sort(),[1,2,3].map(n=>'STY-'+id+'-L'+n));
+ assert.ok(f.traces.length>=6);assert.ok(f.traces.every(x=>x.correlation==='STY-'+id&&/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/.test(x.traceparent)));
+ assert.equal(new Set(f.traces.map(x=>x.traceparent.split('-')[1])).size,1);
+ assert.equal(new Set(f.traces.map(x=>x.traceparent.split('-')[2])).size,f.traces.length);
  f.env.INTEROP_CORRELATION_ENABLED='false';
  assert.deepEqual(await originCheckout(f.env,b,input),view);assert.deepEqual(await originStatus(f.env,id),view);
+});
+
+test('traceparent parsing rejects invalid and all-zero identifiers',async()=>{
+ const {parseTraceparent}=await import('../src/trace-context.mjs');
+ assert.equal(parseTraceparent('00-'+'0'.repeat(32)+'-'+'1'.repeat(16)+'-01'),null);
+ assert.equal(parseTraceparent('00-'+'1'.repeat(32)+'-'+'0'.repeat(16)+'-01'),null);
+ assert.equal(parseTraceparent('ff-'+'1'.repeat(32)+'-'+'1'.repeat(16)+'-01'),null);
+ assert.deepEqual(parseTraceparent('00-'+'1'.repeat(32)+'-'+'2'.repeat(16)+'-01'),{traceId:'1'.repeat(32),flags:'01'});
 });

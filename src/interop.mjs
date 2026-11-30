@@ -1,3 +1,4 @@
+import {traceHeaders} from './trace-context.mjs';
 // Server-only draft adapter. Compare wire shape with the master Contract 0.2 before merge.
 import {supportsInteropContract,ApiError} from './logic.mjs';
 const PROD = 'https://jogjatrans-service.jogjawisata.workers.dev';
@@ -53,7 +54,7 @@ export function transportInterop(env){
     if(query)url.search=new URLSearchParams(query).toString();
     let res,data;
     try{
-      const req=new Request(url.href,{method,redirect:'manual',headers:{Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
+      const req=new Request(url.href,{method,redirect:'manual',headers:{...traceHeaders(env.interopTrace),Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
       res=env.TRANSPORT_SERVICE?await env.TRANSPORT_SERVICE.fetch(req):await fetch(req);
       if(res.status>=300&&res.status<400)throw Error('Unexpected redirect');
       if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw Error('invalid type');
