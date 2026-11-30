@@ -1,6 +1,6 @@
 import {scheduledBookingEvents,bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
-import {originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
+import {scheduledOriginRecovery,originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
@@ -504,7 +504,11 @@ function withHeaders(res,req,env){
   return new Response(res.body,{status:res.status,statusText:res.statusText,headers:h});
 }
 export default {
- async scheduled(_controller,env,ctx){ctx.waitUntil(scheduledBookingEvents(env));},
+ async scheduled(_controller,env,ctx){
+  ctx.waitUntil(scheduledBookingEvents(env));
+  const host=env.BOOKING_EVENT_SCOPE==='staging'?'jogjastay-interop-02.jogjawisata.workers.dev':'jogjastay-hotel-service.jogjawisata.workers.dev';
+  ctx.waitUntil(scheduledOriginRecovery({...env,hotelHostname:host}));
+ },
  async fetch(req,env,ctx){
   const url=new URL(req.url),pathname=url.pathname,method=req.method.toUpperCase(),q=url.searchParams;
   try{

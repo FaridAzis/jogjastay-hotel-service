@@ -397,3 +397,25 @@ test('failed first paid line does not prevent confirmation of remaining paid hol
  assert.equal(f.calls.filter(x=>x.startsWith('confirm:')).length,3);
  assert.equal(new Set([...f.holds.values()].filter(x=>x.payment).map(x=>x.payment.reference)).size,1);
 });
+
+
+test('automatic recovery has durable deadline, two-minute cadence and no repeat refund',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-AUTO-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ const {originCheckout,scheduledOriginRecovery}=await import('../src/origin-checkout.mjs');
+ f.controls.expire='ticket-a';
+ const view=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
+ assert.equal(view.status,'PARTIAL');
+ const job=db.prepare('SELECT * FROM hotel_origin_recovery WHERE booking_id=?').get(id);
+ assert.equal(job.deadline_ms-job.started_ms,1800000);
+ assert.equal(job.next_attempt_ms-job.started_ms,120000);
+ const before=f.calls.length;
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job.next_attempt_ms})).status,'disabled');
+ Object.assign(f.env,{HOTEL_ORIGIN_RECOVERY_ENABLED:'true',BOOKING_EVENT_SCOPE:'staging'});
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job.next_attempt_ms-1})).processed,0);
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job.next_attempt_ms})).processed,1);
+ assert.equal(db.prepare('SELECT state FROM hotel_origin_recovery WHERE booking_id=?').get(id).state,'done');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_refunds WHERE booking_id=?').get(id).n,1);
+ assert.ok(f.calls.slice(before).every(x=>x.startsWith('get:')));
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job.next_attempt_ms+120000})).processed,0);
+});

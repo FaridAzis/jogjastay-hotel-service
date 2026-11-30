@@ -307,3 +307,36 @@ function canonicalLine(i,c){
  cancellationState:c?.state==='done'?'done':c?.state==='rejected'?'rejected':requested?'requested':'none',
  refundState:i.refund?.amount>0?'done':unresolved?'pending':'none'};
 }
+
+
+// PM recovery: no new HOLD, CONFIRM or payment; verified local simulated refund only.
+// New paid orders have a durable deadline. Historical orders are not backfilled.
+export async function scheduledOriginRecovery(env,{clock=Date.now,reconcile=reconcileOrigin,refund=refundOriginUnfulfilled}={}){
+ if(env.HOTEL_ORIGIN_RECOVERY_ENABLED!=='true'||!['staging','production'].includes(env.BOOKING_EVENT_SCOPE))return {status:'disabled'};
+ const db=env.DB,at=clock();
+ // Observe completed checkouts without calling partners.
+ await run(db,"UPDATE hotel_origin_recovery SET state='done',lease_id=NULL WHERE state='pending' AND lease_until_ms<=? AND EXISTS(SELECT 1 FROM hotel_origin_orders o WHERE o.booking_id=hotel_origin_recovery.booking_id AND o.state='CONFIRMED' AND o.owner IS NULL)",at);
+ await run(db,"UPDATE hotel_origin_recovery SET state='manual_required',lease_id=NULL WHERE state='pending' AND deadline_ms<=? AND lease_until_ms<=?",at,at);
+ const due=await all(db,"SELECT booking_id FROM hotel_origin_recovery WHERE state='pending' AND next_attempt_ms<=? AND deadline_ms>? AND lease_until_ms<=? ORDER BY next_attempt_ms LIMIT 3",at,at,at);
+ let processed=0;
+ for(const {booking_id:id} of due){
+  const lease=crypto.randomUUID(),now=clock();
+  const claim=await one(db,"UPDATE hotel_origin_recovery SET lease_id=?,lease_until_ms=?,attempts=attempts+1 WHERE booking_id=? AND state='pending' AND next_attempt_ms<=? AND deadline_ms>? AND lease_until_ms<=? RETURNING *",lease,now+120000,id,now,now,now);
+  if(!claim)continue;
+  processed++;
+  let done=false;
+  try{
+   let view=await reconcile(env,id);
+   // Use the already-guarded per-line refund operation under PM's automatic
+   // compensation rule; user-facing refund endpoint retains consent validation.
+   for(const line of view.addons||[]){
+    if(clock()>=claim.deadline_ms)break;
+    if(line.refundEligible){try{view=await refund(env,id,{consent:true,itemIds:[line.itemId]});}catch{}}
+   }
+   done=!!view.order&&!view.order.processing&&view.addons.every(i=>i.state==='CONFIRMED'||i.state==='CONFIRM_FAILED'&&i.refund);
+  }catch{}
+  const end=clock();
+  await run(db,"UPDATE hotel_origin_recovery SET state=?,next_attempt_ms=?,lease_id=NULL,lease_until_ms=0 WHERE booking_id=? AND lease_id=?",done?'done':end>=claim.deadline_ms?'manual_required':'pending',(Math.floor(now/120000)+1)*120000,id,lease);
+ }
+ return {status:'ok',processed};
+}
