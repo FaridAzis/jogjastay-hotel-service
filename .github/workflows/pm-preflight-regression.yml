@@ -11,6 +11,7 @@ on:
       - 'test/booking-events.test.mjs'
       - 'db/schema.sql'
       - 'db/migrations/015_origin_recovery.sql'
+      - 'db/migrations/016_lodging_cancel_wire.sql'
       - 'db/migrations/014_origin_primary_cancellations.sql'
       - 'db/migrations/013_origin_cancellations.sql'
       - 'db/migrations/012_canonical_booking_events.sql'

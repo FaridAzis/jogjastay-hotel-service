@@ -75,14 +75,15 @@ async function snapshot(db,h) {
   if(state==='reserved')out.voucher={code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
     note:h.payment_method==='partner_simulated'?'Pembayaran simulasi tercatat dari aplikasi asal.':'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
     totalPrice:h.total_price,currency:'IDR'};
-  if(state==='reserved'&&h.payment_status==='paid'&&h.payment_method==='partner_simulated'){
-    const receipt=await db.prepare('SELECT reference,amount FROM lodging_simulated_payments WHERE hold_id=?').bind(h.id).first();
-    if(!receipt||receipt.amount!==h.total_price||h.paid_amount!==h.total_price)fail(503,'PAYMENT_PROOF_UNAVAILABLE','Bukti pembayaran tidak konsisten.');
-    out.payment={method:'simulated',reference:receipt.reference,amount:receipt.amount};
-  }
+  let journal=null;
   if(state==='cancelled'&&await cancellationReady({DB:db})){
-    const journal=await db.prepare('SELECT refund_amount,payment_state FROM lodging_cancellations WHERE hold_id=?').bind(h.id).first();
-    if(journal){out.paymentState=journal.payment_state;out.refundAmount=journal.refund_amount;}
+    journal=await db.prepare('SELECT * FROM lodging_cancellations WHERE hold_id=?').bind(h.id).first();
+    if(journal){out.paymentState=await cancelWireState(db,journal);out.refundAmount=journal.refund_amount;}
+  }
+  if((state==='reserved'&&h.payment_status==='paid'||journal&&['paid','refunded','partially_refunded'].includes(journal.payment_state))&&h.payment_method==='partner_simulated'){
+    const receipt=await db.prepare('SELECT reference,amount,created_at FROM lodging_simulated_payments WHERE hold_id=?').bind(h.id).first();
+    if(!receipt||receipt.amount!==h.total_price||h.paid_amount!==h.total_price||!Number.isFinite(Date.parse(receipt.created_at)))fail(503,'PAYMENT_PROOF_UNAVAILABLE','Bukti pembayaran tidak konsisten.');
+    out.payment={method:'simulated',reference:receipt.reference,amount:receipt.amount,paidAt:new Date(receipt.created_at).toISOString()};
   }
   return out;
 }
@@ -152,6 +153,10 @@ async function cancellationReady(env){
   try{await env.DB.prepare('SELECT hold_id FROM lodging_cancellations LIMIT 1').bind().first();return true;}
   catch{return false;}
 }
+async function cancelWireState(db,row){
+ if(row.payment_state!=='not_applicable')return row.payment_state;
+ try{return (await db.prepare('SELECT payment_state FROM lodging_cancel_wire WHERE hold_id=?').bind(row.hold_id).first())?.payment_state||row.payment_state;}catch{return row.payment_state;}
+}
 async function cancelHold(env,partner,id,req,readBody,old){
   const db=env.DB,idem=requireIdempotency(req);
   if((req.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase()!=='application/json')
@@ -164,11 +169,12 @@ async function cancelHold(env,partner,id,req,readBody,old){
   if(!await cancellationReady(env))fail(503,'INTEROP_NOT_CONFIGURED','Jurnal pembatalan belum tersedia.');
   const fingerprint=base64(await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify([body.reason,refund.method,refund.reference]))));
   const lookup=()=>db.prepare('SELECT * FROM lodging_cancellations WHERE partner_id=? AND idem_key=?').bind(partner.id,idem).first();
-  const replay=row=>{
+  const replay=async row=>{
     if(row.hold_id!==id||row.fingerprint!==fingerprint)fail(409,'IDEMPOTENCY_CONFLICT','Kunci pembatalan telah digunakan.');
-    return json({reservationState:'cancelled',paymentState:row.payment_state,refundAmount:row.refund_amount});
+    return json({reservationState:'cancelled',paymentState:await cancelWireState(db,row),refundAmount:row.refund_amount});
   };
   const prior=await lookup();if(prior)return replay(prior);
+  try{await db.prepare('SELECT hold_id FROM lodging_cancel_wire LIMIT 1').first();}catch{fail(503,'INTEROP_NOT_CONFIGURED','Migrasi wire pembatalan belum tersedia.');}
   if(env.INTEROP_CANCEL_ENABLED!=='true')fail(503,'INTEROP_NOT_CONFIGURED','Pembatalan mitra belum diaktifkan.');
   const policy=cancellation({...old,status:old.booking_status});
   if(old.state!=='reserved'||!policy.allowed)fail(409,'CANCEL_NOT_ALLOWED','Reservasi tidak dapat dibatalkan.');

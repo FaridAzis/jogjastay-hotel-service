@@ -392,3 +392,13 @@ WHEN OLD.payment_state='unpaid' AND NEW.payment_state='paid' BEGIN
  INSERT INTO hotel_origin_recovery(booking_id,started_ms,deadline_ms,next_attempt_ms)
  VALUES(NEW.booking_id,NEW.updated_ms,NEW.updated_ms+1800000,NEW.updated_ms+120000) ON CONFLICT(booking_id) DO NOTHING;
 END;
+
+-- Preserve unpaid on new cancellations without rewriting historical replay.
+CREATE TABLE IF NOT EXISTS lodging_cancel_wire (
+ hold_id TEXT PRIMARY KEY REFERENCES lodging_cancellations(hold_id),
+ payment_state TEXT NOT NULL CHECK(payment_state='unpaid')
+);
+CREATE TRIGGER IF NOT EXISTS lodging_cancel_wire_v1 AFTER INSERT ON lodging_cancellations
+WHEN NEW.payment_state='not_applicable' BEGIN
+ INSERT INTO lodging_cancel_wire(hold_id,payment_state) VALUES(NEW.hold_id,'unpaid');
+END;

@@ -164,7 +164,7 @@ test('paid lodging confirm is gated, exact, atomic and durable; replay cannot ch
   assert.equal((await f.call(path)).data.reservationState,'awaiting_payment');
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
   const paid=await f.call(path+'/confirm',{method:'POST',idem,body:pay});
-  assert.equal(paid.status,200,JSON.stringify(paid.data));assert.equal(paid.data.paymentState,'paid');assert.deepEqual(paid.data.payment,pay.payment);
+  assert.equal(paid.status,200,JSON.stringify(paid.data));assert.equal(paid.data.paymentState,'paid');assert.deepEqual({...paid.data.payment,paidAt:undefined},{...pay.payment,paidAt:undefined});assert.ok(Number.isFinite(Date.parse(paid.data.payment.paidAt)));
   assert.equal(paid.data.reservationState,'reserved');assert.equal((await f.list()).data.offers.length,0);
   f.restart();
   assert.deepEqual((await f.call(path)).data,paid.data);
@@ -176,7 +176,7 @@ test('paid lodging confirm is gated, exact, atomic and durable; replay cannot ch
   assert.equal(f.db.prepare('SELECT paid_amount FROM bookings').get().paid_amount,h.totalPrice);
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM booking_event_outbox WHERE payment_state='paid'").get().n,1);
   f.env.LODGING_SIMULATED_PAYMENT_ENABLED='false';
-  assert.deepEqual((await f.call(path)).data.payment,pay.payment);
+  assert.deepEqual((await f.call(path)).data.payment,paid.data.payment);
 });
 test('paid lodging confirmation after an unpaid reservation reuses booking, expiry cannot charge',async t=>{
   const f=fixture(t);f.env.LODGING_SIMULATED_PAYMENT_ENABLED='true';
@@ -317,11 +317,11 @@ test('partner cancellation journals legacy and paid refunds, replays and restore
     f.env.INTEROP_CANCEL_ENABLED='false';
     assert.equal((await f.call(path+'/cancel',cancel)).status,503);
     assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,undefined);
-    assert.equal((await f.call(path)).data.reservationState,'reserved');
+    const before=(await f.call(path)).data;assert.equal(before.reservationState,'reserved');assert.equal(before.paymentState,paid?'paid':'unpaid');
     f.env.INTEROP_CANCEL_ENABLED='true';
     assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,true);
     assert.equal((await f.call(path+'/cancel',{...cancel,token:f.tokens[1]})).status,404);
-    const expected={reservationState:'cancelled',paymentState:!paid?'not_applicable':pct===100?'refunded':'partially_refunded',refundAmount:paid?Math.round(o.totalPrice*pct/100):0};
+    const expected={reservationState:'cancelled',paymentState:!paid?'unpaid':pct===100?'refunded':'partially_refunded',refundAmount:paid?Math.round(o.totalPrice*pct/100):0};
     const result=await f.call(path+'/cancel',cancel);
     assert.equal(result.status,200,JSON.stringify(result.data));
     assert.deepEqual(result.data,expected);
@@ -331,7 +331,7 @@ test('partner cancellation journals legacy and paid refunds, replays and restore
     assert.equal((await f.call(path+'/cancel',{...cancel,body:{...cancel.body,refund:{method:'simulated',reference:key()}}})).data.code,'IDEMPOTENCY_CONFLICT');
     const snapshot=(await f.call(path)).data;
     assert.equal(snapshot.reservationState,'cancelled');assert.equal(snapshot.paymentState,expected.paymentState);assert.equal(snapshot.refundAmount,expected.refundAmount);
-    assert.equal(snapshot.voucher,undefined);assert.equal(snapshot.payment,undefined);
+    assert.equal(snapshot.voucher,undefined);assert.deepEqual(snapshot.payment,before.payment);if(paid)assert.ok(Number.isFinite(Date.parse(snapshot.payment.paidAt)));
     assert.equal((await f.list(start,start+2)).data.offers[0].remaining,1);
     assert.equal((await f.call(path+'/confirm',confirm)).status,409);
     assert.equal(f.db.prepare('SELECT refund_amount FROM bookings WHERE id=(SELECT booking_id FROM lodging_holds WHERE id=?)').get(h.data.holdId).refund_amount,expected.refundAmount);
