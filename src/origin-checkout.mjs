@@ -134,10 +134,10 @@ export async function originCheckout(env,b,input){
   retry=true;
  }else if(from!==undefined)fail(409,'REVIEW_NOT_ELIGIBLE','Pesanan belum memiliki revisi.');
  if(reviewEnabled(env)&&!await reviewReady(db))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi review belum siap.');
- if(!await one(db,"SELECT name FROM sqlite_master WHERE type='trigger' AND name='hotel_origin_pay_v1'"))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi pembayaran atomik belum siap.');
  // Apply the new limit only to new baskets; historical orders retain their replay semantics.
  if(['transport','wisata'].some(p=>x.addons.filter(i=>i.provider===p).length>3))fail(400,'INVALID_BASKET','Maksimal tiga layanan tambahan per jenis.');
  if(!ready(env)||b.source!=='website'||b.status!=='confirmed'||b.payment_status!=='unpaid'||!b.guest_name||!b.guest_email||!b.guest_phone)fail(409,'ORIGIN_NOT_READY','Reservasi kamar belum siap untuk checkout gabungan.');
+ if(!await one(db,"SELECT name FROM sqlite_master WHERE type='trigger' AND name='hotel_origin_pay_v1'"))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi pembayaran atomik belum siap.');
  const count=retry?(await one(db,'SELECT COUNT(*) n FROM hotel_origin_review_history WHERE booking_id=?',id)).n:0;
  const canonical=env.INTEROP_CORRELATION_ENABLED==='true'?correlationId(id+(retry?'-R'+(count+2):'')):null;
  env={...env,interopTrace:await originTrace(canonical)};
