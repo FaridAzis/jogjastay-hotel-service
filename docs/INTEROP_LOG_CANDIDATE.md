@@ -1,0 +1,3 @@
+# Canonical log candidate
+
+Install migration 017 before enabling INTEROP_LOG_ENABLED. Read endpoint /api/v1/interop/log accepts staff session or separate INTEROP_LOG_READ_TOKEN, correlationId, after (opaque 20-digit cursor), limit 1–1000 and Accept: text/csv. Sanitized metadata only; retention 90 days with prune on writes and scheduled invocation. Origin calls and recognized authenticated incoming lodging requests are recorded, as are committed event pages. Peer identity must match provisioned partner names; unknown names are not guessed. Outbound attempts record retry_count=0 per call. Verify actual peer identity mappings, event replay action detail and end-to-end log coverage in isolated staging. No production change.

@@ -1,3 +1,4 @@
+import {logResponse,incomingTrace,incomingLog,peerName,pruneLog} from './interop-log.mjs';
 import {scheduledBookingEvents,bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
 import {scheduledOriginRecovery,originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
@@ -506,11 +507,13 @@ function withHeaders(res,req,env){
 export default {
  async scheduled(_controller,env,ctx){
   ctx.waitUntil(scheduledBookingEvents(env));
+  ctx.waitUntil(pruneLog(env));
   const host=env.BOOKING_EVENT_SCOPE==='staging'?'jogjastay-interop-02.jogjawisata.workers.dev':'jogjastay-hotel-service.jogjawisata.workers.dev';
   ctx.waitUntil(scheduledOriginRecovery({...env,hotelHostname:host}));
  },
  async fetch(req,env,ctx){
   const url=new URL(req.url),pathname=url.pathname,method=req.method.toUpperCase(),q=url.searchParams;
+  const logStarted=Date.now(),logTrace=incomingTrace(req);let logPeer=null;
   try{
     if(!env.DB)fail(503,'DATABASE_NOT_CONFIGURED','Cloudflare D1 binding DB belum dikonfigurasi');
     if(method==='OPTIONS'&&pathname.startsWith('/api/')){
@@ -522,6 +525,7 @@ export default {
     if(method==='GET'&&['/health','/api/v1/health'].includes(pathname)){
       const row=await one(env.DB,'SELECT COUNT(*) n FROM hotels');return withHeaders(json({status:'ok',service:'hotel-service',database:'D1',hotels:row.n}),req,env);
     }
+    if(method==='GET'&&pathname==='/api/v1/interop/log')return withHeaders(await logResponse(req,env,await staffFromCookie(req,env.DB)),req,env);
     if(method==='GET'&&pathname==='/api/v1/interop/catalog-events')return withHeaders(await catalogEventFeed(req,env),req,env);
     if(method==='GET'&&pathname==='/api/v1/interop/booking-events')return withHeaders(await bookingEventFeed(req,env),req,env);
     if(method==='GET'&&pathname==='/api/docs')return withHeaders(await respondAsset(env,req,'/docs'),req,env);
@@ -535,16 +539,19 @@ export default {
     const user=pathname.startsWith('/api/v1/admin/')||pathname.startsWith('/api/v1/auth/')?await staffFromCookie(req,env.DB):null;
     const partner=api.startsWith('/auth/')||api.startsWith('/admin/')?null:await partnerFromRequest(req,env.DB);
     let result;
+    if(lodgingRoute.test(api))logPeer=peerName(partner?.name);
     if(pathname.startsWith('/api/v1/')&&lodgingRoute.test(api))result=await handleLodging(req,env,partner,api,requireBody);
     else if(pathname.startsWith('/api/v1/auth/'))result=await handleAuth(req,env,method,api.slice('/auth'.length),user);
     else if(pathname.startsWith('/api/v1/admin/'))result=await handleAdmin(req,env,ctx,method,api.slice('/admin'.length),q,user);
     else if(pathname.startsWith('/api/v1/partner/'))result=await handlePartner(req,env,method,api.slice('/partner'.length),q,partner);
     else if(pathname.startsWith('/api/v1/')||/^(\/hotels|\/rooms|\/regions|\/hotel-bookings|\/policy)(\/|$)/.test(pathname))result=await handlePublic(req,env,ctx,method,api,q,partner);
     else result=await env.ASSETS.fetch(req);
+    if(logPeer)await incomingLog(env,req,result,logPeer,logStarted,logTrace);
     return withHeaders(result,req,env);
   }catch(e){
     if(!(e instanceof ApiError)){console.error('JogjaStay API error:',e);return withHeaders(json({error:true,code:'INTERNAL_ERROR',message:'Internal server error'},500),req,env);}
-    return withHeaders(json({error:true,code:e.code,message:e.message},e.status),req,env);
+    const rejected=json({error:true,code:e.code,message:e.message},e.status);if(logPeer)await incomingLog(env,req,rejected,logPeer,logStarted,logTrace);
+    return withHeaders(rejected,req,env);
   }
  }
 };

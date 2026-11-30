@@ -1,3 +1,4 @@
+import {recordLog} from './interop-log.mjs';
 // Independent scoped, read-only event feed; not an inventory mutation endpoint.
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 async function authorized(req,env){
@@ -85,7 +86,9 @@ async function syncStream(env,peer,fetcher,catalog){
  const db=env.DB,table=catalog?'catalog_event_inbox':'booking_event_inbox',stream=catalog?'catalog-events':'booking-events';
  const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM '+table+' WHERE scope=? AND provider=?').bind(scope,peer).first();
  const after=result.cursor;
+ const started=Date.now();
  const response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});
+ if(!catalog)await recordLog(env,{peer,op:'BOOKING_EVENTS',status:response.status,started});
  if(response.status!==200)throw Error('Peer unavailable');
  const reader=response.body?.getReader();if(!reader)throw Error('Empty event page');
  const decoder=new TextDecoder();let raw='',size=0;
@@ -98,6 +101,7 @@ async function syncStream(env,peer,fetcher,catalog){
  // A conflicting concurrent replay violates the NOT NULL constraint and rolls back the page.
  const conflict='DO UPDATE SET payload=CASE WHEN payload=excluded.payload THEN payload ELSE NULL END';
  if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) '+conflict).bind(scope,peer,event.sequence,JSON.stringify(event))));
+ if(!catalog)for(const event of normalized)await recordLog(env,{peer,direction:'inbound',op:'EVENT_PROCESS',started,eventId:event.eventId,data:{reservationState:event.status,paymentState:event.paymentState,quantity:event.quantity,schemaVersion:event.schemaVersion},receiverAction:'stored'});
  return {status:'ok',received:normalized.length,nextCursor:cursor,hasMore:page.hasMore};
 }
 export async function syncBookingEvents(env){

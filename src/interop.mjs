@@ -1,3 +1,4 @@
+import {recordLog,operation} from './interop-log.mjs';
 import {traceHeaders} from './trace-context.mjs';
 // Server-only draft adapter. Compare wire shape with the master Contract 0.2 before merge.
 import {supportsInteropContract,ApiError} from './logic.mjs';
@@ -52,7 +53,7 @@ export function transportInterop(env){
     if(!enabled(env)||!tokenReady(env))fail(503,'TRANSPORT_INTEROP_DISABLED','Reservasi rental langsung belum tersedia.');
     const url=new URL('/api/v1/interop/'+path,transportOrigin(env));
     if(query)url.search=new URLSearchParams(query).toString();
-    let res,data;
+    let res,data;const started=Date.now();
     try{
       const req=new Request(url.href,{method,redirect:'manual',headers:{...traceHeaders(env.interopTrace),Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
       res=env.TRANSPORT_SERVICE?await env.TRANSPORT_SERVICE.fetch(req):await fetch(req);
@@ -60,7 +61,8 @@ export function transportInterop(env){
       if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw Error('invalid type');
       const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('too large');
       data=JSON.parse(raw);if(!asObject(data))throw Error('invalid json');
-    }catch{fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');}
+    }catch{await recordLog(env,{peer:'transport',op:operation(path,method),status:res?.status??null,started,before:body,trace:env.interopTrace,correlation:env.interopTrace?.correlationId});fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');}
+    await recordLog(env,{peer:'transport',op:operation(path,method),status:res.status,started,before:body,data,trace:env.interopTrace,correlation:env.interopTrace?.correlationId});
     if(!res.ok){
       const code=codeSafe(data.code);
       if (!providerRejections.get(res.status)?.has(code))

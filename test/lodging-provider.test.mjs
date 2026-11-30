@@ -471,3 +471,21 @@ test('cancelSupported is not advertised before the cancellation wire migration',
  f.db.exec(sql('migrations/016_lodging_cancel_wire.sql'));
  assert.equal((await f.call('/interop/capabilities')).data.cancelSupported,true);
 });
+
+test('canonical log endpoint validates token, sanitizes, paginates, exports CSV and prunes aged evidence',async t=>{
+ const f=fixture(t),secret=key()+key();
+ Object.assign(f.env,{INTEROP_LOG_ENABLED:'true',INTEROP_LOG_READ_TOKEN:secret});
+ const {recordLog,pruneLog,logPage,incomingTrace}=await import('../src/interop-log.mjs');
+ const trace={traceId:'a'.repeat(32)};
+ for(let i=0;i<3;i++)await recordLog(f.env,{peer:'transport',op:'CANCEL',status:200,data:{reservationState:'cancelled',paymentState:'partially_refunded',refundAmount:25,customer:{name:'PRIVATE-NAME'},token:'PRIVATE-TOKEN'},trace,correlation:'STY-HB-TEST'});
+ assert.equal((await f.call('/interop/log')).status,401);
+ const first=await f.call('/interop/log?correlationId=STY-HB-TEST&limit=1',{token:secret});assert.equal(first.status,200);assert.equal(first.data.logs.length,1);assert.ok(first.data.hasMore);assert.equal(first.data.logs[0].after_json.refundAmount,25);assert.ok(!JSON.stringify(first.data).includes('PRIVATE'));
+ const second=await f.call('/interop/log?limit=1&after='+first.data.nextCursor,{token:secret});assert.equal(second.status,200);assert.notEqual(second.data.nextCursor,first.data.nextCursor);
+ const csv=await worker.fetch(new Request('https://local.example/api/v1/interop/log',{headers:{Authorization:'Bearer '+secret,Accept:'text/csv'}}),f.env,{waitUntil(){}});
+ assert.equal(csv.status,200);assert.match(await csv.text(),/log_id,correlation_id,trace_id/);
+ assert.equal((await f.call('/interop/log?limit=1001',{token:secret})).status,400);
+ f.env.BOOKING_EVENT_FEED_KEYS='transport:'+secret;assert.equal((await f.call('/interop/log',{token:secret})).status,401);
+ f.db.exec("UPDATE interop_log SET created_at='2000-01-01T00:00:00.000Z' WHERE seq=1");await pruneLog(f.env);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM interop_log').get().n,2);
+ assert.equal(incomingTrace(new Request('https://local.example',{headers:{traceparent:'invalid'}})).replaced,true);
+});
