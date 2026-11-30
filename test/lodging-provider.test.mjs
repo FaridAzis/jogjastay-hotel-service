@@ -542,3 +542,21 @@ test('explicit hotel review retry archives unpaid attempt, rotates correlation a
  assert.equal(f.calls.length,before);
  await assert.rejects(originCheckout(f.env,b,{...retry,addons:input.addons}),{code:'IDEMPOTENCY_CONFLICT'});
 });
+
+test('partial paid hotel basket cancels only verified remaining services after failed line refunded',async t=>{
+ const f=originFixture(t),db=f.db(),id='HB-PARTIAL-CANCEL-QA';
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ Object.assign(f.env,{HOTEL_ORIGIN_CANCEL_ENABLED:'true'});
+ const {originCheckout,refundOriginUnfulfilled,cancelWholeOrigin}=await import('../src/origin-checkout.mjs');
+ f.controls.expire='ticket-a';
+ const first=await originCheckout(f.env,db.prepare('SELECT * FROM bookings WHERE id=?').get(id),{consent:true,method:'qris',addons:f.picks.slice(0,2)});
+ const failed=first.addons.find(i=>i.state==='CONFIRM_FAILED');
+ let posts=0;
+ const client=async()=>({cap:{cancelSupported:true},get:async id=>({...f.holds.get(id)}),cancel:async id=>{posts++;const h=f.holds.get(id);Object.assign(h,{reservationState:'cancelled',paymentState:'partially_refunded',refundAmount:h.totalPrice/2});return {...h};}});
+ await assert.rejects(cancelWholeOrigin(f.env,id,{consent:true,cancelAll:true},{client}),{code:'PRIMARY_CANCEL_NOT_ALLOWED'});
+ assert.equal(posts,0);
+ await refundOriginUnfulfilled(f.env,id,{consent:true,itemIds:[failed.itemId]});
+ const done=await cancelWholeOrigin(f.env,id,{consent:true,cancelAll:true},{client});
+ assert.equal(done.status,'CANCELLED');assert.equal(done.order.refundedTotal,690000);assert.equal(done.order.pendingAllocation,0);assert.equal(done.order.netPaid,150000);
+ assert.deepEqual(await cancelWholeOrigin(f.env,id,{consent:true,cancelAll:true},{client}),done);assert.equal(posts,1);
+});

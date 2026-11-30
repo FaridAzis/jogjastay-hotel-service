@@ -264,22 +264,27 @@ export function cancellationProof(d,total){
  const amount=d.refundAmount,expected=amount===total?'refunded':amount>0?'partially_refunded':'paid';
  return d.paymentState===expected?{amount,state:expected}:null;
 }
+async function cancellationEligible(db,r,items){
+ if(!r||r.payment_state!=='paid'||!['CONFIRMED','PARTIAL'].includes(r.state)||r.owner)return false;
+ const refunds=await all(db,'SELECT item_id,amount FROM hotel_origin_refunds WHERE booking_id=?',r.booking_id);
+ return items.every(i=>i.state==='CONFIRMED'&&i.hold_id||i.state==='CONFIRM_FAILED'&&refunds.some(f=>f.item_id===i.item_id&&f.amount===i.amount));
+}
 export async function cancelOriginAddons(env,id,input,{client=cancellationClient}={}){
  if(env.HOTEL_ORIGIN_CANCEL_ENABLED!=='true')fail(503,'CANCEL_DISABLED','Pembatalan layanan tambahan belum aktif.');
  if(input?.consent!==true||!Array.isArray(input.itemIds)||input.itemIds.length<1||input.itemIds.length>6||input.itemIds.some(x=>!validId(x))||new Set(input.itemIds).size!==input.itemIds.length)fail(400,'INVALID_CANCEL','Pilih layanan dan setujui pembatalan simulasi.');
  const db=env.DB,r=await load(db,id),selected=input.itemIds.map(x=>x);
  const byId=new Map((await lines(db,id)).map(i=>[i.item_id,i]));
- if(!r||r.payment_state!=='paid'||r.state!=='CONFIRMED'||r.owner||selected.some(x=>byId.get(x)?.state!=='CONFIRMED'||!byId.get(x)?.hold_id))fail(409,'CANCEL_NOT_READY','Pesanan belum siap untuk pembatalan layanan.');
+ if(!await cancellationEligible(db,r,[...byId.values()])||selected.some(x=>byId.get(x)?.state!=='CONFIRMED'||!byId.get(x)?.hold_id))fail(409,'CANCEL_NOT_READY','Pesanan belum siap untuk pembatalan layanan.');
  env={...env,interopTrace:await originTrace(r.reference.startsWith('PAY-STY-')?r.reference.slice(4):null)};
  for(const iid of selected){
   const i=byId.get(iid),owner=crypto.randomUUID(),at=Date.now(),cancelKey=key('cancel',i),reference='REF-'+(await hash(id+':cancel:'+iid)).slice(0,48);
   const claimed=await db.batch([
    stmt(db,`INSERT INTO hotel_origin_cancellations(booking_id,item_id,cancel_key,reference,state)
-      SELECT ?,?,?,?,'requested' WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND state='CONFIRMED' AND payment_state='paid' AND owner IS NULL)
+      SELECT ?,?,?,?,'requested' WHERE EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND state IN ('CONFIRMED','PARTIAL') AND payment_state='paid' AND owner IS NULL)
       ON CONFLICT(booking_id,item_id) DO NOTHING`,id,iid,cancelKey,reference,id),
    stmt(db,`UPDATE hotel_origin_cancellations SET owner=?,lease_until=? WHERE booking_id=? AND item_id=?
       AND state IN ('requested','pending_confirmation','manual_required','rejected') AND (owner IS NULL OR lease_until<=?)
-      AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND state='CONFIRMED' AND payment_state='paid' AND owner IS NULL)`,owner,at+120000,id,iid,at,id)
+      AND EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=? AND state IN ('CONFIRMED','PARTIAL') AND payment_state='paid' AND owner IS NULL)`,owner,at+120000,id,iid,at,id)
   ]);
   if(!claimed[1].meta.changes)continue;
   const journal=await one(db,'SELECT * FROM hotel_origin_cancellations WHERE booking_id=? AND item_id=? AND owner=?',id,iid,owner);
@@ -300,7 +305,7 @@ export async function cancelOriginAddons(env,id,input,{client=cancellationClient
    if(!armed&&!proof(d,i,r)){await save('manual_required','PAYMENT_PROOF_REQUIRED');continue;}
    await save('pending_confirmation',null,null,true);
    const reply=await c.cancel(i.hold_id,journal.cancel_key,{reason:'customer_request',refund:{method:'simulated',reference:journal.reference}});
-   const p=cancellationProof(reply,i.amount),observed=await c.get(i.hold_id),verified=exact(observed,i)&&cancellationProof(observed,i.amount);
+   const p=cancellationProof(reply,i.amount),observed=await c.get(i.hold_id),verified=exact(observed,i)&&observed.payment?.method==='simulated'&&observed.payment.reference===r.reference&&observed.payment.amount===i.amount&&cancellationProof(observed,i.amount);
    if(!p||!verified||p.amount!==verified.amount||p.state!==verified.state)throw Error('unknown cancellation proof');
    await save('done',null,p);
   }catch(e){
@@ -319,13 +324,14 @@ export async function cancelWholeOrigin(env,id,input,{client=cancellationClient}
  if(existing?.state==='done')return originStatus(env,id);
  const eligible=b=>b&&b.source==='website'&&b.status==='confirmed'&&b.payment_status==='paid'&&b.total_price===r.room_total&&b.paid_amount===r.room_total&&cancellation(b).allowed;
  const booking=await one(db,'SELECT * FROM bookings WHERE id=?',id),items=await lines(db,id);
- if(!r||r.state!=='CONFIRMED'||r.payment_state!=='paid'||r.owner||!items.length||items.some(i=>i.state!=='CONFIRMED'||!i.hold_id)||!eligible(booking))fail(409,'PRIMARY_CANCEL_NOT_ALLOWED','Reservasi utama belum dapat dibatalkan.');
+ if(!await cancellationEligible(db,r,items)||!eligible(booking))fail(409,'PRIMARY_CANCEL_NOT_ALLOWED','Reservasi utama belum dapat dibatalkan.');
  const reference='REF-'+(await hash(id+':primary-cancel')).slice(0,48);
  await run(db,`INSERT INTO hotel_origin_primary_cancellations(booking_id,reference,state) VALUES(?,?,'requested')
  ON CONFLICT(booking_id) DO UPDATE SET state='requested',error_code=NULL WHERE state<>'done'`,id,reference);
- await cancelOriginAddons(env,id,{consent:true,itemIds:items.map(i=>i.item_id)},{client});
+ const confirmed=items.filter(i=>i.state==='CONFIRMED');
+ if(confirmed.length)await cancelOriginAddons(env,id,{consent:true,itemIds:confirmed.map(i=>i.item_id)},{client});
  const journal=await all(db,'SELECT item_id,state FROM hotel_origin_cancellations WHERE booking_id=?',id);
- if(items.some(i=>!journal.some(j=>j.item_id===i.item_id&&j.state==='done')))return originStatus(env,id);
+ if(confirmed.some(i=>!journal.some(j=>j.item_id===i.item_id&&j.state==='done')))return originStatus(env,id);
  const current=await one(db,'SELECT * FROM bookings WHERE id=?',id);
  if(!eligible(current)){
   if((await one(db,'SELECT state FROM hotel_origin_primary_cancellations WHERE booking_id=?',id))?.state==='done')return originStatus(env,id);
