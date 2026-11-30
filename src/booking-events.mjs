@@ -140,7 +140,8 @@ export async function catalogueRevisions(env){
   const row=await env.DB.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM catalog_event_inbox WHERE scope=? AND provider=?').bind(scope,peer).first();
   revisions[peer]=row.cursor;
  }
- return {enabled:true,revisions,sync:await bookingSyncView(env)};
+ const sync=await bookingSyncView(env);
+ return {enabled:true,revisions,...(Object.keys(sync).length?{sync}:{})};
 }
 
 export function eventSyncDelay(failures){return Math.min(900000,120000*2**Math.min(failures,3));}
