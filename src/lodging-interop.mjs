@@ -174,7 +174,7 @@ async function cancelHold(env,partner,id,req,readBody,old){
     return json({reservationState:'cancelled',paymentState:await cancelWireState(db,row),refundAmount:row.refund_amount});
   };
   const prior=await lookup();if(prior)return replay(prior);
-  try{await db.prepare('SELECT hold_id FROM lodging_cancel_wire LIMIT 1').first();}catch{fail(503,'INTEROP_NOT_CONFIGURED','Migrasi wire pembatalan belum tersedia.');}
+  try{await db.prepare('SELECT hold_id FROM lodging_cancel_wire LIMIT 1').bind().first();}catch{fail(503,'INTEROP_NOT_CONFIGURED','Migrasi wire pembatalan belum tersedia.');}
   if(env.INTEROP_CANCEL_ENABLED!=='true')fail(503,'INTEROP_NOT_CONFIGURED','Pembatalan mitra belum diaktifkan.');
   const policy=cancellation({...old,status:old.booking_status});
   if(old.state!=='reserved'||!policy.allowed)fail(409,'CANCEL_NOT_ALLOWED','Reservasi tidak dapat dibatalkan.');
