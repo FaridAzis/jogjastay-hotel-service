@@ -52,6 +52,13 @@ test('Hotel receives peer events with scoped cursor, replay safety and no invent
   await assert.rejects(syncPeerEvents(env,'transport',async()=>Response.json({events:[{...canonical,sequence:3,eventId:'transport:3',...bad}],nextCursor:3,hasMore:false})));
  }
  await syncPeerEvents(env,'transport',async url=>{assert.equal(new URL(url).searchParams.get('after'),'2');return Response.json({events:[],nextCursor:2,hasMore:false});});
+ // A concurrent sync commits sequence 4 after our cursor read. Sequence 3 must roll back on conflict.
+ await assert.rejects(syncPeerEvents(env,'transport',async()=>{
+  const concurrent={...canonical,sequence:4,eventId:'transport:4'};
+  db.prepare('INSERT INTO booking_event_inbox(scope,provider,sequence,payload) VALUES(?,?,?,?)').run('staging','transport',4,JSON.stringify(concurrent));
+  return Response.json({events:[{...canonical,sequence:3,eventId:'transport:3'},{...concurrent,paymentState:'refunded'}],nextCursor:4,hasMore:false});
+ }));
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM booking_event_inbox WHERE sequence=3").get().n,0);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM bookings').get().n,0);
  assert.equal((await listBookingEvents({...env,BOOKING_EVENT_SCOPE:'production'})).events.length,0);
 });

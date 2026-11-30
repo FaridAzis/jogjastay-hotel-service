@@ -82,7 +82,8 @@ async function syncStream(env,peer,fetcher,catalog){
  let cursor=after;const normalized=[];
  for(const e of page.events){const event=(catalog?cleanCatalogEvent:cleanEvent)(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
  if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))throw Error('Invalid next cursor');
- const conflict=catalog?'DO UPDATE SET payload=excluded.payload':'DO NOTHING';
+ // A conflicting concurrent replay violates the NOT NULL constraint and rolls back the page.
+ const conflict='DO UPDATE SET payload=CASE WHEN payload=excluded.payload THEN payload ELSE NULL END';
  if(normalized.length)await db.batch(normalized.map(event=>db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) '+conflict).bind(scope,peer,event.sequence,JSON.stringify(event))));
  return {status:'ok',received:normalized.length,nextCursor:cursor,hasMore:page.hasMore};
 }
