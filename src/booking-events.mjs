@@ -139,7 +139,7 @@ async function syncStream(env,peer,fetcher,catalog){
  const started=Date.now();
  // Wrap native fetch to preserve its receiver; external Turso cold starts
  // may need more time than the in-account Worker service binding.
- const pageLimit=scope==='staging'?20:50;
+ const pageLimit=scope==='staging'&&!catalog?20:50;
  let response;
  try{response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit='+pageLimit+'&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(peer==='wisata'?30000:10000)});}
  catch(e){failStage(e?.name==='TimeoutError'||e?.name==='AbortError'?'FETCH_TIMEOUT':'FETCH_FAILURE');}
