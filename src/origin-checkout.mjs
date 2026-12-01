@@ -69,6 +69,18 @@ function exact(d,i){return identity(d,i)&&d.totalPrice===i.amount&&d.startDate==
 function terminalUnpaid(d,i){return exact(d,i)&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid'&&!d.payment;}
 function releasedBeforePay(d,i){return identity(d,i)&&d.startDate===i.start_date&&d.endDate===i.end_date&&(d.quantity??1)===i.quantity&&d.currency==='IDR'&&d.simulation===true&&Number.isSafeInteger(d.totalPrice)&&d.totalPrice>=0&&['cancelled','expired'].includes(d.reservationState)&&d.paymentState==='unpaid'&&!d.payment;}
 function proof(d,i,r){return exact(d,i)&&d.reservationState==='reserved'&&d.paymentState==='paid'&&d.payment?.method==='simulated'&&d.payment.reference===r.reference&&d.payment.amount===i.amount&&validId(d.voucher?.code);}
+// Explicitly scoped staging-only response-loss fixture. Never intercept requests
+// from production, ordinary guests, or any booking other than the approved ID.
+// The real provider confirmation must already have been proven before dropping
+// its response; reconciliation still uses the ordinary authenticated GET path.
+export function stagingE6ResponseLoss(env,b,item){
+ return env.BOOKING_EVENT_SCOPE==='staging'&&env.hotelHostname==='jogjastay-interop-02.jogjawisata.workers.dev'
+  &&env.HOTEL_ORIGIN_STAGING_E6_ENABLED==='true'
+  &&typeof b?.id==='string'&&/^HB-[A-F0-9]{16}$/.test(b.id)&&env.HOTEL_ORIGIN_STAGING_E6_BOOKING_ID===b.id
+  &&b.source==='website'&&/^PM030-STY-E6-[0-9]+$/.test(b.guest_name??'')
+  &&b.guest_email===b.guest_name.toLowerCase()+'@example.test'
+  &&item.provider==='wisata'&&item.resource_id==='66'&&item.item_id==='STY-'+b.id+'-L1';
+}
 const safeVoucher=d=>Object.fromEntries(Object.entries(d.voucher).filter(([k,v])=>['code','bookingId','vehicleId','roomId','hotelId','destinationName','visitDate','startDate','endDate','quantity'].includes(k)&&(typeof v==='string'&&v.length<=200||Number.isSafeInteger(v))));
 export async function originStatus(env,id){
  const r=await load(env.DB,id);if(!r)return {status:'NONE',orderStatus:'draft',order:null,addons:[]};
@@ -217,7 +229,11 @@ export async function originCheckout(env,b,input){
   await change(db,id,i,owner,{state:'CONFIRM_PENDING'});
   let d;
   try{d=await clients[i.provider].confirm(i.hold_id,key('confirm',i),{method:'simulated',reference:r.reference,amount:i.amount});}catch{}
-  if(!proof(d,i,r)){try{d=await clients[i.provider].get(i.hold_id);}catch{}}
+  // Controlled test: model a lost confirmation response and an unavailable
+  // immediate GET on exactly one already-confirmed staging fixture line.
+  const drop=proof(d,i,r)&&stagingE6ResponseLoss(env,b,i);
+  if(drop){d=undefined;}
+  else if(!proof(d,i,r)){try{d=await clients[i.provider].get(i.hold_id);}catch{}}
   if(proof(d,i,r)){await change(db,id,i,owner,{state:'CONFIRMED',voucher:JSON.stringify(safeVoucher(d))});continue;}
   const failed=terminalUnpaid(d,i);
   await change(db,id,i,owner,{state:failed?'CONFIRM_FAILED':'CONFIRM_UNKNOWN',error_code:'OUTCOME_UNKNOWN'});
