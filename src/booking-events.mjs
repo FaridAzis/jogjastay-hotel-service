@@ -112,10 +112,15 @@ function cleanCatalogEvent(e,peer,after){
 }
 // Use the reviewed transport service binding on isolated staging only; keep
 // production behavior unchanged and never fall back to another origin on failure.
-const defaultFetcher=(url,init)=>fetch(url,init);
+// Workers with compatibility dates before 2026-12-22 reject redirect:"error"
+// unless explicitly opted in. Native requests use manual mode; syncStream
+// rejects every non-200 response, so no redirect can forward a bearer token.
+// Keep injected fixture transport behavior stable for existing integration tests.
+const nativeInit=init=>({...init,redirect:'manual'});
+const defaultFetcher=(url,init)=>fetch(url,nativeInit(init));
 function peerFetcher(env,peer,fetcher){
  if(fetcher===defaultFetcher&&env.BOOKING_EVENT_SCOPE==='staging'&&peer==='transport'&&env.TRANSPORT_SERVICE)
-  return (url,init)=>env.TRANSPORT_SERVICE.fetch(new Request(url,init));
+  return (url,init)=>env.TRANSPORT_SERVICE.fetch(new Request(url,nativeInit(init)));
  return fetcher;
 }
 export async function syncPeerEvents(env,peer,fetcher=defaultFetcher){return syncStream(env,peer,peerFetcher(env,peer,fetcher),false);}

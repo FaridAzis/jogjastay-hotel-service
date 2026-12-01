@@ -196,7 +196,7 @@ test('staging transport event pull uses exact service binding, keeps injected fe
  const D1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
  const token='local-event-fixture-transport-123456789';let calls=0,fail=false;
  const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_TRANSPORT_TOKEN:token,TRANSPORT_SERVICE:{async fetch(req){
-  calls++;assert.ok(req instanceof Request);assert.equal(new URL(req.url).origin,'https://jogjatrans-interop-02.jogjawisata.workers.dev');assert.equal(new URL(req.url).pathname,'/api/v1/interop/booking-events');assert.equal(req.headers.get('Authorization'),'Bearer '+token);assert.equal(req.redirect,'error');
+  calls++;assert.ok(req instanceof Request);assert.equal(new URL(req.url).origin,'https://jogjatrans-interop-02.jogjawisata.workers.dev');assert.equal(new URL(req.url).pathname,'/api/v1/interop/booking-events');assert.equal(req.headers.get('Authorization'),'Bearer '+token);assert.equal(req.redirect,'manual');
   if(fail)return new Response(null,{status:503});
   return Response.json({events:[],nextCursor:0,hasMore:false});
  }}};
@@ -219,4 +219,17 @@ test('bounded staging event page and durable redacted scheduler failure diagnost
  now+=eventSyncDelay(1);healthy=true;
  assert.equal((await scheduledBookingEvents(env,options)).peers.transport.syncState,'current');
  assert.equal(db.prepare('SELECT code FROM booking_event_staging_diagnostics').get().code,'OK');
+});
+
+test('native external event pull uses Workers-compatible manual redirect and rejects redirect without advancing cursor',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ const D1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const st of stmts)await st.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const token='local-event-fixture-wisata-123456789',original=globalThis.fetch;let calls=0;
+ t.after(()=>{globalThis.fetch=original;});
+ globalThis.fetch=async(url,init)=>{
+  calls++;assert.equal(new URL(url).origin,'https://jogjawisata-interop-staging.vercel.app');assert.equal(init.redirect,'manual');assert.equal(init.headers.Authorization,'Bearer '+token);
+  return new Response(null,{status:302,headers:{Location:'https://untrusted.invalid/'}});
+ };
+ const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_WISATA_TOKEN:token};
+ await assert.rejects(syncPeerEvents(env,'wisata'),/HTTP_302/);assert.equal(calls,1);assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
 });
