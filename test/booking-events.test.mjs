@@ -190,3 +190,18 @@ test('canonical feed preserves old cursor, emits version 1 and fails closed afte
  assert.deepEqual((await (await feed(page.nextCursor)).json()).events,[]);
  env.BOOKING_EVENT_CANONICAL_ENABLED='false';assert.equal((await feed(page.nextCursor)).status,503);
 });
+
+test('staging transport event pull uses exact service binding, keeps injected fetch and never falls back',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ const D1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+ const token='local-event-fixture-transport-123456789';let calls=0,fail=false;
+ const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_TRANSPORT_TOKEN:token,TRANSPORT_SERVICE:{async fetch(req){
+  calls++;assert.ok(req instanceof Request);assert.equal(new URL(req.url).origin,'https://jogjatrans-interop-02.jogjawisata.workers.dev');assert.equal(new URL(req.url).pathname,'/api/v1/interop/booking-events');assert.equal(req.headers.get('Authorization'),'Bearer '+token);assert.equal(req.redirect,'error');
+  if(fail)return new Response(null,{status:503});
+  return Response.json({events:[],nextCursor:0,hasMore:false});
+ }}};
+ assert.equal((await syncPeerEvents(env,'transport')).status,'ok');assert.equal(calls,1);
+ assert.equal((await syncPeerEvents(env,'transport',async()=>Response.json({events:[],nextCursor:0,hasMore:false}))).status,'ok');assert.equal(calls,1);
+ fail=true;await assert.rejects(syncPeerEvents(env,'transport'),/Peer unavailable/);assert.equal(calls,2);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
+});

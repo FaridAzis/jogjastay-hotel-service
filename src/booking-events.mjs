@@ -110,10 +110,18 @@ function cleanCatalogEvent(e,peer,after){
  if(typeof e.occurredAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurredAt)||!Number.isFinite(Date.parse(e.occurredAt))||new Date(e.occurredAt).toISOString()!==e.occurredAt)throw Error('Invalid timestamp');
  return {eventId:e.eventId,sequence:e.sequence,provider:peer,type:e.type,resourceId:e.resourceId,priceChanged:e.priceChanged,capacityChanged:e.capacityChanged,occurredAt:e.occurredAt};
 }
-export async function syncPeerEvents(env,peer,fetcher=fetch){return syncStream(env,peer,fetcher,false);}
-export async function syncPeerCatalog(env,peer,fetcher=fetch){
+// Use the reviewed transport service binding on isolated staging only; keep
+// production behavior unchanged and never fall back to another origin on failure.
+const defaultFetcher=(url,init)=>fetch(url,init);
+function peerFetcher(env,peer,fetcher){
+ if(fetcher===defaultFetcher&&env.BOOKING_EVENT_SCOPE==='staging'&&peer==='transport'&&env.TRANSPORT_SERVICE)
+  return (url,init)=>env.TRANSPORT_SERVICE.fetch(new Request(url,init));
+ return fetcher;
+}
+export async function syncPeerEvents(env,peer,fetcher=defaultFetcher){return syncStream(env,peer,peerFetcher(env,peer,fetcher),false);}
+export async function syncPeerCatalog(env,peer,fetcher=defaultFetcher){
  if(env.CATALOG_EVENT_SYNC_ENABLED!=='true')return {status:'disabled'};
- return syncStream(env,peer,fetcher,true);
+ return syncStream(env,peer,peerFetcher(env,peer,fetcher),true);
 }
 async function syncStream(env,peer,fetcher,catalog){
  const scope=env.BOOKING_EVENT_SCOPE,origin=ORIGINS[scope]?.[peer],token=env['BOOKING_EVENT_'+peer.toUpperCase()+'_TOKEN'];
@@ -122,13 +130,17 @@ async function syncStream(env,peer,fetcher,catalog){
  const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM '+table+' WHERE scope=? AND provider=?').bind(scope,peer).first();
  const after=result.cursor;
  const started=Date.now();
- const response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});
+ // Wrap native fetch to preserve its receiver; external Turso cold starts
+ // may need more time than the in-account Worker service binding.
+ let response;
+ try{response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(peer==='wisata'?30000:10000)});}
+ catch(e){if(scope==='staging')console.warn('PM030_EVENT_FETCH_FAILURE',peer,['TimeoutError','AbortError','TypeError'].includes(e?.name)?e.name:'Error');throw e;}
  if(!catalog)await recordLog(env,{peer,op:'BOOKING_EVENTS',status:response.status,started});
- if(response.status!==200)throw Error('Peer unavailable');
+ if(response.status!==200){if(scope==='staging')console.warn('PM030_EVENT_HTTP_FAILURE',peer,response.status);throw Error('Peer unavailable');}
  const reader=response.body?.getReader();if(!reader)throw Error('Empty event page');
  const decoder=new TextDecoder();let raw='',size=0;
  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>128000)throw Error('Event page exceeds limit');raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
- const page=JSON.parse(raw);
+ let page;try{page=JSON.parse(raw);}catch(e){if(scope==='staging')console.warn('PM030_EVENT_PAGE_FAILURE',peer);throw e;}
  if(!Array.isArray(page.events)||page.events.length>50||typeof page.hasMore!=='boolean')throw Error('Invalid event page');
  let cursor=after;const normalized=[];
  for(const e of page.events){const event=(catalog?cleanCatalogEvent:cleanEvent)(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
@@ -139,7 +151,7 @@ async function syncStream(env,peer,fetcher,catalog){
   return [db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) DO NOTHING').bind(scope,peer,event.sequence,payload),
    db.prepare('UPDATE '+table+' SET payload=CASE WHEN payload=? THEN payload ELSE NULL END WHERE scope=? AND provider=? AND sequence=?').bind(payload,scope,peer,event.sequence)];
  });
- const results=statements.length?await db.batch(statements):[];
+ let results;try{results=statements.length?await db.batch(statements):[];}catch(e){if(scope==='staging')console.warn('PM030_EVENT_INBOX_FAILURE',peer);throw e;}
  if(!catalog)for(const [index,event] of normalized.entries()){
   const changes=results?.[index*2]?.meta?.changes;
   await recordLog(env,{peer,direction:'inbound',op:'EVENT_PROCESS',started,eventId:event.eventId,data:{reservationState:event.status,paymentState:event.paymentState,quantity:event.quantity,schemaVersion:event.schemaVersion},receiverAction:changes===1?'stored':changes===0?'duplicate_ignored':null});
@@ -192,7 +204,7 @@ export async function catalogueRevisions(env){
 
 export function eventSyncDelay(failures){return Math.min(900000,120000*2**Math.min(failures,3));}
 // A scheduler never mutates inventory or creates orders. Manual staff sync stays independent.
-export async function scheduledBookingEvents(env,{clock=Date.now,fetcher=fetch}={}){
+export async function scheduledBookingEvents(env,{clock=Date.now,fetcher=defaultFetcher}={}){
  const scope=env.BOOKING_EVENT_SCOPE;
  if(env.BOOKING_EVENT_SYNC_ENABLED!=='true'||!ORIGINS[scope])return {status:'disabled'};
  const db=env.DB,peers={};
