@@ -1142,7 +1142,7 @@ function bookingCard(b) {
     : b.payment.status === 'paid'
       ? `<div><small>Catatan pembayaran (bukan transaksi)</small><div class="amount">${rupiah(b.payment.paidAmount)}</div></div>`
       : `<div><small>Perkiraan biaya</small><div class="amount">${rupiah(b.totalPrice)}</div><small>${esc(PAYMENT_METHOD_LABEL[b.payment.method] || "Metode belum dipilih")} · Belum dibayar</small></div>`;
-  const actions = b.originBasket ? '<button class="btn btn-primary" id="actOriginStatus">Detail pesanan &amp; voucher</button>' : b.originCheckout ? (b.status==='confirmed'? (b.payment.status==='unpaid'?'<button class="btn btn-light" id="actPayRoom">Bayar kamar saja (simulasi)</button>':'')+(c.allowed?'<button class="btn btn-ghost" id="actCancel">Batalkan kamar</button>':''):'') : b.status === 'confirmed' ? `
+  const actions = b.originBasket ? '<button class="btn btn-primary" id="actOriginStatus">Lihat invoice dan bukti pemesanan</button>' : b.originCheckout ? (b.status==='confirmed'? (b.payment.status==='unpaid'?'<button class="btn btn-light" id="actPayRoom">Bayar kamar saja (simulasi)</button>':'')+(c.allowed?'<button class="btn btn-ghost" id="actCancel">Batalkan kamar</button>':''):'') : b.status === 'confirmed' ? `
       ${b.payment.status==='unpaid'&&b.rentalInterop?.state==='RESERVED'&&b.rentalInterop.voucher?.paymentState!=='paid'&&b.rentalInterop.voucher?'<button class="btn btn-primary" id="actPayAll">Bayar kamar &amp; rental · '+rupiah(b.totalPrice+b.rentalInterop.voucher.totalPrice)+'</button>':''}
       ${b.payment.status==='unpaid'?'<button class="btn btn-light" id="actPayRoom">Bayar kamar saja (simulasi)</button>':''}
       <button class="btn btn-light" id="actPayWisata">Pesan &amp; bayar tiket wisata</button>
@@ -1164,7 +1164,7 @@ function bookingCard(b) {
         <div><small>Jumlah tamu</small><b>${b.guests} orang</b></div>
       </div>
       <div class="bk-pay">${payLine}<div class="bk-actions">${actions}</div></div>
-      ${b.originBasket?'<p class="hint">Status kamar tidak mewakili seluruh pesanan. Periksa rincian dan voucher per layanan.</p>':notice}
+      ${b.originBasket?'<p class="hint">Status kamar tidak mewakili seluruh pesanan. Periksa rincian dan bukti pemesanan tiap layanan.</p>':notice}
       ${b.originBasket?'':rentalInteropMarkup(b.rentalInterop,b.status==='confirmed'&&!b.originCheckout)}
       ${!b.originBasket&&!b.originCheckout&&b.status==='confirmed'&&b.checkIn>=isoOffset(0)?partnerPanelMarkup(!!b.rentalInterop):''}
     </div>`;
@@ -1315,7 +1315,7 @@ function openOriginPayment(b,email,items,catalogBaseline=null,review=null){
 function showOriginReceipt(id,email,result){
   const order=result?.order;if(!order){toast('Status keranjang belum tersedia.',false);return;}
   const complete=result.status==='CONFIRMED'&&order.paymentState==='paid'&&result.addons.every(i=>i.state==='CONFIRMED'&&i.paymentState==='paid'&&i.voucher?.code);
-  const rows=result.addons.map(i=>'<div class="checkout-cost-line"><span>'+esc(i.provider)+'<small>'+esc(i.state)+' · '+esc(i.paymentState)+'</small>'+(i.state==='CONFIRMED'&&i.paymentState==='paid'&&i.voucher?.code?'<small>Voucher: '+esc(i.voucher.code)+'</small>':'')+'</span><b>'+rupiah(i.totalPrice)+'</b></div>').join('');
+  const rows=result.addons.map(i=>'<div class="checkout-cost-line"><span>'+esc(i.provider)+'<small>'+esc(i.state)+' · '+esc(i.paymentState)+'</small>'+(i.state==='CONFIRMED'&&i.paymentState==='paid'&&i.voucher?.code?'<small>Kode bukti pemesanan: '+esc(i.voucher.code)+'</small>':'')+'</span><b>'+rupiah(i.totalPrice)+'</b></div>').join('');
   openModal('<div class="dialog checkout-payment"><h2>'+(complete?'Seluruh layanan terkonfirmasi':order.paymentState==='paid'?'Pembayaran tercatat · layanan belum lengkap':'Pesanan belum dibayar')+'</h2><p>Kode kamar: '+esc(id)+'</p><p>Status: '+esc(result.status)+'</p><div class="checkout-cost"><div class="checkout-cost-line"><span>Kamar</span><b>'+rupiah(order.roomTotal)+'</b></div>'+rows+'<div class="checkout-cost-due"><span>Total keranjang</span><strong>'+rupiah(order.totalPrice)+'</strong></div><p>Alokasi terverifikasi: '+rupiah(order.allocatedTotal)+' · Menunggu: '+rupiah(order.pendingAllocation)+'</p></div>'+(order.paymentReference?'<p>Referensi pembayaran: '+esc(order.paymentReference)+'</p>':'')+(!complete?'<p>Jangan buat pembayaran baru jika status belum pasti.</p>':'')+(!complete&&order.recoveryAvailable&&!['REVIEW_REQUIRED','CANCELLED','CANCEL_PENDING'].includes(result.status)?'<button id="originReconcile" class="btn btn-light btn-block">Periksa status provider</button>':'')+'<button id="originReceiptBack" class="btn btn-primary btn-block">Kelola reservasi</button></div>',true);
   const refundable=result.addons.filter(i=>i.refundEligible===true);
   const back=$('#originReceiptBack');
