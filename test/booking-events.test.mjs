@@ -202,6 +202,21 @@ test('staging transport event pull uses exact service binding, keeps injected fe
  }}};
  assert.equal((await syncPeerEvents(env,'transport')).status,'ok');assert.equal(calls,1);
  assert.equal((await syncPeerEvents(env,'transport',async()=>Response.json({events:[],nextCursor:0,hasMore:false}))).status,'ok');assert.equal(calls,1);
- fail=true;await assert.rejects(syncPeerEvents(env,'transport'),/Peer unavailable/);assert.equal(calls,2);
+ fail=true;await assert.rejects(syncPeerEvents(env,'transport'),/HTTP_503/);assert.equal(calls,2);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
+});
+
+test('bounded staging event page and durable redacted scheduler failure diagnostic',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));db.exec(readFileSync(new URL('../db/migrations/021_staging_event_diagnostics.sql',import.meta.url),'utf8'));
+ const D1={prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),run:async()=>db.prepare(sql).run(...args)}}}},async batch(stmts){db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+ let now=1000000,healthy=false;
+ const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_SYNC_ENABLED:'true',BOOKING_EVENT_STAGING_DIAGNOSTICS:'true',BOOKING_EVENT_TRANSPORT_TOKEN:'local-event-fixture-transport-123456789'};
+ const fetcher=async url=>{assert.equal(new URL(url).searchParams.get('limit'),'20');assert.equal(new URL(url).searchParams.get('after'),'0');return healthy?Response.json({events:[],nextCursor:0,hasMore:false}):Response.json({events:[{eventId:'private-malformed-identifier'}],nextCursor:1,hasMore:false});};
+ const options={clock:()=>now,fetcher};
+ assert.equal((await scheduledBookingEvents(env,options)).peers.transport.syncState,'failed');
+ assert.equal(db.prepare('SELECT code FROM booking_event_staging_diagnostics').get().code,'EVENT_IDENTITY');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
+ now+=eventSyncDelay(1);healthy=true;
+ assert.equal((await scheduledBookingEvents(env,options)).peers.transport.syncState,'current');
+ assert.equal(db.prepare('SELECT code FROM booking_event_staging_diagnostics').get().code,'OK');
 });

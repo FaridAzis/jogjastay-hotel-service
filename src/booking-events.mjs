@@ -123,35 +123,43 @@ export async function syncPeerCatalog(env,peer,fetcher=defaultFetcher){
  if(env.CATALOG_EVENT_SYNC_ENABLED!=='true')return {status:'disabled'};
  return syncStream(env,peer,peerFetcher(env,peer,fetcher),true);
 }
+class EventSyncFailure extends Error{
+ constructor(code){super(code);this.code=code;}
+}
+const failStage=code=>{throw new EventSyncFailure(code);};
+const safeFailure=e=>e instanceof EventSyncFailure?e.code:({
+ 'Invalid event identity':'EVENT_IDENTITY','Unsupported event schema':'EVENT_SCHEMA','Invalid resource':'EVENT_RESOURCE','Invalid event date':'EVENT_DATE','Invalid event state':'EVENT_STATE','Invalid event timestamp':'EVENT_TIME','Invalid catalogue identity':'CATALOG_IDENTITY','Invalid catalogue resource':'CATALOG_RESOURCE','Invalid timestamp':'CATALOG_TIME'
+})[e?.message]??'OTHER';
 async function syncStream(env,peer,fetcher,catalog){
  const scope=env.BOOKING_EVENT_SCOPE,origin=ORIGINS[scope]?.[peer],token=env['BOOKING_EVENT_'+peer.toUpperCase()+'_TOKEN'];
  if(!origin||typeof token!=='string'||token.length<32||token.length>256||/\s/.test(token))return {status:'disabled'};
  const db=env.DB,table=catalog?'catalog_event_inbox':'booking_event_inbox',stream=catalog?'catalog-events':'booking-events';
- const result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM '+table+' WHERE scope=? AND provider=?').bind(scope,peer).first();
+ let result;try{result=await db.prepare('SELECT COALESCE(MAX(sequence),0) AS cursor FROM '+table+' WHERE scope=? AND provider=?').bind(scope,peer).first();}catch{failStage('CURSOR_QUERY');}
  const after=result.cursor;
  const started=Date.now();
  // Wrap native fetch to preserve its receiver; external Turso cold starts
  // may need more time than the in-account Worker service binding.
+ const pageLimit=scope==='staging'?20:50;
  let response;
- try{response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit=50&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(peer==='wisata'?30000:10000)});}
- catch(e){if(scope==='staging')console.warn('PM030_EVENT_FETCH_FAILURE',peer,['TimeoutError','AbortError','TypeError'].includes(e?.name)?e.name:'Error');throw e;}
+ try{response=await fetcher(origin+'/api/v1/interop/'+stream+'?limit='+pageLimit+'&after='+after,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(peer==='wisata'?30000:10000)});}
+ catch(e){failStage(e?.name==='TimeoutError'||e?.name==='AbortError'?'FETCH_TIMEOUT':'FETCH_FAILURE');}
  if(!catalog)await recordLog(env,{peer,op:'BOOKING_EVENTS',status:response.status,started});
- if(response.status!==200){if(scope==='staging')console.warn('PM030_EVENT_HTTP_FAILURE',peer,response.status);throw Error('Peer unavailable');}
- const reader=response.body?.getReader();if(!reader)throw Error('Empty event page');
+ if(response.status!==200)failStage('HTTP_'+response.status);
+ const reader=response.body?.getReader();if(!reader)failStage('BODY_EMPTY');
  const decoder=new TextDecoder();let raw='',size=0;
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>128000)throw Error('Event page exceeds limit');raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
- let page;try{page=JSON.parse(raw);}catch(e){if(scope==='staging')console.warn('PM030_EVENT_PAGE_FAILURE',peer);throw e;}
- if(!Array.isArray(page.events)||page.events.length>50||typeof page.hasMore!=='boolean')throw Error('Invalid event page');
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>128000)failStage('BODY_TOO_LARGE');raw+=decoder.decode(value,{stream:true});}raw+=decoder.decode();}catch(e){if(e instanceof EventSyncFailure)throw e;failStage('BODY_READ');}finally{await reader.cancel().catch(()=>{});}
+ let page;try{page=JSON.parse(raw);}catch{failStage('BODY_JSON');}
+ if(!page||!Array.isArray(page.events)||page.events.length>pageLimit||typeof page.hasMore!=='boolean')failStage('PAGE_SHAPE');
  let cursor=after;const normalized=[];
  for(const e of page.events){const event=(catalog?cleanCatalogEvent:cleanEvent)(e,peer,cursor);normalized.push(event);cursor=event.sequence;}
- if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))throw Error('Invalid next cursor');
+ if(page.nextCursor!==cursor||(page.hasMore&&!normalized.length))failStage('PAGE_CURSOR');
  // A conflicting concurrent replay violates the NOT NULL constraint and rolls back the page.
  const statements=normalized.flatMap(event=>{
   const payload=JSON.stringify(event);
   return [db.prepare('INSERT INTO '+table+'(scope,provider,sequence,payload) VALUES(?,?,?,?) ON CONFLICT(scope,provider,sequence) DO NOTHING').bind(scope,peer,event.sequence,payload),
    db.prepare('UPDATE '+table+' SET payload=CASE WHEN payload=? THEN payload ELSE NULL END WHERE scope=? AND provider=? AND sequence=?').bind(payload,scope,peer,event.sequence)];
  });
- let results;try{results=statements.length?await db.batch(statements):[];}catch(e){if(scope==='staging')console.warn('PM030_EVENT_INBOX_FAILURE',peer);throw e;}
+ let results;try{results=statements.length?await db.batch(statements):[];}catch(e){const m=String(e?.message??'');failStage(/too many|limit|quota/i.test(m)?'D1_LIMIT':/NOT NULL|constraint/i.test(m)?'D1_CONFLICT':/no such table|no such column/i.test(m)?'D1_SCHEMA':'D1_BATCH');}
  if(!catalog)for(const [index,event] of normalized.entries()){
   const changes=results?.[index*2]?.meta?.changes;
   await recordLog(env,{peer,direction:'inbound',op:'EVENT_PROCESS',started,eventId:event.eventId,data:{reservationState:event.status,paymentState:event.paymentState,quantity:event.quantity,schemaVersion:event.schemaVersion},receiverAction:changes===1?'stored':changes===0?'duplicate_ignored':null});
@@ -216,13 +224,16 @@ export async function scheduledBookingEvents(env,{clock=Date.now,fetcher=default
    VALUES(?,?,?,?,?) ON CONFLICT(scope,provider) DO UPDATE SET lease_id=excluded.lease_id,last_attempt_ms=excluded.last_attempt_ms,next_attempt_ms=excluded.next_attempt_ms
    WHERE booking_event_sync_state.next_attempt_ms<=? RETURNING failures`).bind(scope,peer,lease,at,at+120000,at).first();
   if(!claimed){peers[peer]={status:'deferred'};continue;}
-  let result;
-  try{result=await syncPeerEvents(env,peer,fetcher);}catch{result={status:'unavailable'};}
+  let result,diagnostic='OK';
+  try{result=await syncPeerEvents(env,peer,fetcher);}catch(e){diagnostic=safeFailure(e);result={status:'unavailable'};}
   const ok=result.status==='ok',finished=clock(),failures=ok?0:Math.min(30,claimed.failures+1);
   const state=ok?(result.hasMore?'lagging':'current'):'failed';
   await db.prepare(`UPDATE booking_event_sync_state SET failures=?,next_attempt_ms=?,lease_id=NULL,
    last_success_ms=CASE WHEN ? THEN ? ELSE last_success_ms END,sync_state=?
    WHERE scope=? AND provider=? AND lease_id=?`).bind(failures,ok?(Math.floor(at/120000)+1)*120000:finished+eventSyncDelay(failures),ok?1:0,finished,state,scope,peer,lease).run();
+  if(scope==='staging'&&env.BOOKING_EVENT_STAGING_DIAGNOSTICS==='true'){
+   try{await db.prepare('INSERT INTO booking_event_staging_diagnostics(provider,attempt_ms,code) VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET attempt_ms=excluded.attempt_ms,code=excluded.code').bind(peer,at,diagnostic).run();}catch{console.warn('PM030_EVENT_DIAGNOSTIC_WRITE_FAILED');}
+  }
   peers[peer]={...result,syncState:state};
  }
  return {status:'ok',peers};
