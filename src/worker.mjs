@@ -1,7 +1,7 @@
 import {logResponse,incomingTrace,incomingLog,peerName,pruneLog} from './interop-log.mjs';
 import {scheduledBookingEvents,bookingEventPeer,bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
-import {scheduledOriginRecovery,originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
+import {scheduledOriginRecovery,originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket,safePrimaryCancel} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
 import {semanticDescription} from './semantic.mjs';
@@ -145,9 +145,9 @@ async function payBooking(env,ctx,id,body,actor){
   await audit(env,actor,'booking.pay',id,`SIMULASI ${body.method}`);const updated=toBooking(await getBooking(env.DB,id));await emitWebhook(env,ctx,'booking.paid',updated);return updated;
 }
 async function cancelBooking(env,ctx,id,reason,actor){
-  const b=await getBooking(env.DB,id),info=cancellation(b);if(await hasOriginBasket(env.DB,id))fail(409,'BASKET_EXISTS','Pembatalan keranjang perlu pemeriksaan.');if(!info.allowed)fail(409,'CANNOT_CANCEL',info.reason);
+  const b=await getBooking(env.DB,id),info=cancellation(b);if(!await one(env.DB,'SELECT id FROM bookings WHERE id=? AND '+safePrimaryCancel,id))fail(409,'BASKET_EXISTS','Pembatalan keranjang perlu pemeriksaan.');if(!info.allowed)fail(409,'CANNOT_CANCEL',info.reason);
   const status=b.paid_amount?info.refundAmount===b.paid_amount?'refunded':info.refundAmount>0?'partially_refunded':'paid':b.payment_status;
-  const result=await run(env.DB,"UPDATE bookings SET status='cancelled',cancelled_at=?,cancel_reason=?,refund_amount=?,payment_status=? WHERE id=? AND status='confirmed' AND "+noOriginBasket,isoNow(),t(reason,200),info.refundAmount,status,id);
+  const result=await run(env.DB,"UPDATE bookings SET status='cancelled',cancelled_at=?,cancel_reason=?,refund_amount=?,payment_status=? WHERE id=? AND status='confirmed' AND "+safePrimaryCancel,isoNow(),t(reason,200),info.refundAmount,status,id);
   if(!result.meta?.changes)fail(409,'CANNOT_CANCEL','Booking sudah berubah');
   const response={bookingId:id,status:'cancelled',refund:{percent:b.paid_amount?info.refundPercent:0,amount:info.refundAmount,paymentStatus:status}};
   await audit(env,actor,'booking.cancel',id,`Refund demo Rp${info.refundAmount}`);await emitWebhook(env,ctx,'booking.cancelled',response);return response;

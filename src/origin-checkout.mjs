@@ -29,6 +29,19 @@ const ref=item=>canonicalLineId(item.item_id)?item.item_id:'JSB-'+item.item_id;
 const key=(action,item)=>canonicalLineId(item.item_id)?item.item_id+'-'+actions[action]:action+'-'+item.item_id;
 const blocked= "NOT EXISTS(SELECT 1 FROM hotel_origin_orders WHERE booking_id=bookings.id)";
 export {blocked as noOriginBasket};
+// An owner may abandon a definitively compensated, unpaid review. Keep the
+// order/items for replay and audit. The same SQL predicate guards the UPDATE,
+// so a concurrent review retry or payment cannot race the primary cancellation.
+export const safePrimaryCancel = `(${blocked} OR (
+ bookings.payment_status='unpaid' AND bookings.paid_amount=0
+ AND EXISTS(SELECT 1 FROM hotel_origin_orders o WHERE o.booking_id=bookings.id
+   AND o.state='REVIEW_REQUIRED' AND o.payment_state='unpaid' AND o.owner IS NULL
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_items i WHERE i.booking_id=o.booking_id
+     AND (i.state NOT IN ('RELEASED','HOLD_FAILED') OR i.voucher IS NOT NULL))
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_refunds f WHERE f.booking_id=o.booking_id)
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_cancellations c WHERE c.booking_id=o.booking_id)
+   AND NOT EXISTS(SELECT 1 FROM hotel_origin_primary_cancellations p WHERE p.booking_id=o.booking_id)
+ )) )`;
 export async function hasOriginBasket(db,id){return !!await load(db,id);}
 async function api(env,peer){
  if(peer==='transport'){
