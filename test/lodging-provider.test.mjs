@@ -205,7 +205,7 @@ function originFixture(t){
   const f=fixture(t);let seq=0;const holds=new Map(),calls=[],traces=[];
   const dayA=day(20),dayB=day(21);
   const picks=[{provider:'transport',offerId:'vehicle-a',resourceId:'V-1',startDate:dayA,endDate:dayB,quantity:1,expectedTotalPrice:300000},{provider:'wisata',offerId:'ticket-a',resourceId:'1',startDate:dayA,endDate:dayA,quantity:2,expectedTotalPrice:40000},{provider:'wisata',offerId:'ticket-b',resourceId:'2',startDate:dayB,endDate:dayB,quantity:1,expectedTotalPrice:50000}];
-  const controls={reject:null,lost:null,expire:null,priceChange:null};
+  const controls={reject:null,lost:null,expire:null,priceChange:null,outage:null};
   const adapter=peer=>({async fetch(req){
     const p=new URL(req.url).pathname.split('/api/v1/interop/')[1];
     traces.push({traceparent:req.headers.get('traceparent'),correlation:req.headers.get('X-Correlation-ID')});
@@ -229,7 +229,9 @@ function originFixture(t){
       if(controls.lost===h.offerId)throw Error('lost response');
       return json(h);
     }
-    calls.push('get:'+h.offerId);return json(h);
+    calls.push('get:'+h.offerId);
+    if(controls.outage===peer)throw Error('peer unreachable');
+    return json(h);
   }});
   Object.assign(f.env,{HOTEL_ORIGIN_CHECKOUT_ENABLED:'true',TRANSPORT_INTEROP_ENABLED:'true',TRANSPORT_SIMULATED_PAYMENT_ENABLED:'true',
     TRANSPORT_PARTNER_TOKEN:'fixture-transport-token-123456789',TRANSPORT_ORIGIN:'https://jogjatrans-service.jogjawisata.workers.dev',TRANSPORT_SERVICE:adapter('transport'),
@@ -436,6 +438,41 @@ test('automatic hotel recovery deadline escalates without guessing refund or pay
  assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_refunds WHERE booking_id=?').get(id).n,0);
  assert.equal(f.calls.length,before);
  assert.equal(db.prepare('SELECT payment_state FROM hotel_origin_orders WHERE booking_id=?').get(id).payment_state,'paid');
+});
+
+test('E6: a lost confirmation survives a peer outage and the next scheduled read reconciles it',async t=>{
+ const f=originFixture(t),id='HB-E6-OUTAGE-QA';
+ let db=f.db();
+ db.prepare("INSERT INTO bookings(id,hotel_id,room_id,guest_name,guest_email,guest_phone,check_in_date,check_out_date,total_price) VALUES(?,?,?,?,?,?,?,?,?)").run(id,f.room.hotel_id,f.room.id,'Synthetic','demo@example.test','0000000000',day(20),day(22),500000);
+ const {originCheckout,scheduledOriginRecovery,originStatus}=await import('../src/origin-checkout.mjs');
+ const booking=db.prepare('SELECT * FROM bookings WHERE id=?').get(id);
+ const input={consent:true,method:'qris',addons:f.picks.slice(0,2)};
+ Object.assign(f.controls,{lost:'ticket-a',outage:'wisata'});
+ const first=await originCheckout(f.env,booking,input);
+ assert.equal(first.orderStatus,'pending_confirmation');
+ assert.equal(first.order.paymentState,'paid');
+ assert.equal(first.addons.find(x=>x.provider==='wisata').state,'CONFIRM_UNKNOWN');
+ const before=f.calls.length;
+ f.restart();
+ db=f.db();
+ const job=()=>db.prepare('SELECT * FROM hotel_origin_recovery WHERE booking_id=?').get(id);
+ Object.assign(f.env,{HOTEL_ORIGIN_RECOVERY_ENABLED:'true',BOOKING_EVENT_SCOPE:'staging'});
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job().next_attempt_ms})).processed,1);
+ assert.equal(job().state,'pending');
+ assert.equal(job().attempts,1);
+ assert.equal((await originStatus(f.env,id)).orderStatus,'pending_confirmation');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM hotel_origin_refunds WHERE booking_id=?').get(id).n,0);
+ f.controls.outage=null;
+ assert.equal((await scheduledOriginRecovery(f.env,{clock:()=>job().next_attempt_ms})).processed,1);
+ assert.equal(job().state,'done');
+ assert.equal(job().attempts,2);
+ const recovered=await originStatus(f.env,id);
+ assert.equal(recovered.status,'CONFIRMED');
+ assert.equal(recovered.order.paymentReference,first.order.paymentReference);
+ assert.equal(recovered.order.allocatedTotal,recovered.order.totalPrice);
+ assert.deepEqual(await originCheckout(f.env,booking,input),recovered);
+ assert.equal(f.calls.filter(x=>x==='confirm:ticket-a').length,1);
+ assert.ok(f.calls.slice(before).every(x=>x==='get:ticket-a'));
 });
 
 

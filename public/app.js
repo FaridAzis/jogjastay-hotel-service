@@ -370,10 +370,17 @@ function setAreaFilter(area) {
   renderHotels();
   renderRooms();
 }
+function updateTypeChips() {
+  $$('#typeChips .chip').forEach((chip) => {
+    const selected = chip.dataset.type === state.type;
+    chip.classList.toggle('active', selected);
+    chip.setAttribute('aria-pressed', String(selected));
+  });
+}
 $('#typeChips').addEventListener('click', (e) => {
   const chip = e.target.closest('.chip'); if (!chip) return;
   state.type = chip.dataset.type;
-  $$('#typeChips .chip').forEach((c) => c.classList.toggle('active', c === chip));
+  updateTypeChips();
   renderRooms();
 });
 
@@ -430,7 +437,7 @@ $('#filterReset').addEventListener('click', () => {
     c.classList.toggle('active', selected);
     c.setAttribute('aria-pressed', String(selected));
   });
-  $$('#typeChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.type === ''));
+  updateTypeChips();
   $$('.chip-sm').forEach((c) => c.classList.remove('active'));
   $$('.hotel-card').forEach((c) => c.classList.remove('active'));
   $('#hotelFilter').value = '';
