@@ -4,6 +4,7 @@ import {peakUsage} from './room-inventory.mjs';
 import {scheduledOriginRecovery,originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket,safePrimaryCancel} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
+import {tripReadonly} from './trip-readonly.mjs';
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
@@ -48,7 +49,7 @@ async function initUser(env){
   await run(env.DB,"INSERT OR IGNORE INTO api_clients(name,token_hash,token_prefix) VALUES('Itinerary Yogyakarta',?,?)",await hash(token),token.slice(0,8));
 }
 async function staffFromCookie(req,db){const token=lookupCookie(req);if(!token)return null;const row=await one(db,`SELECT u.id,u.username,u.name,u.role,u.active,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`,await hash(token));return row?.active&&row.expires_at>isoNow()?staffPublic(row):null;}
-async function partnerFromRequest(req,db){const h=req.headers.get('authorization')||'';const m=h.match(/^(Bearer|Token)\s+(.+)$/i);const tok=m?.[2]?.trim()||req.headers.get('x-api-key');if(!tok)return null;const row=await one(db,'SELECT id,name,active FROM api_clients WHERE token_hash=?',await hash(tok));if(!row?.active)fail(401,'INVALID_TOKEN','Token API tidak valid atau dinonaktifkan');return {id:row.id,name:row.name};}
+async function partnerFromRequest(req,db,env){const h=req.headers.get('authorization')||'';const m=h.match(/^(Bearer|Token)\s+(.+)$/i);const tok=m?.[2]?.trim()||req.headers.get('x-api-key');if(!tok)return null;if(tok.startsWith('jtr_ro_')){if(!/^Bearer\s+\S+$/i.test(h)||!await tripReadonly(req,env,tok))fail(401,'INVALID_TOKEN','Token GET-only tidak valid untuk rute ini');return {id:'trip-readonly',name:'trip-readonly'};}const row=await one(db,'SELECT id,name,active FROM api_clients WHERE token_hash=?',await hash(tok));if(!row?.active)fail(401,'INVALID_TOKEN','Token API tidak valid atau dinonaktifkan');return {id:row.id,name:row.name};}
 const needStaff=(u,role)=>{if(!u)fail(401,'UNAUTHENTICATED','Silakan login sebagai staf');if(role&&u.role!==role)fail(403,'FORBIDDEN','Akses khusus admin');};
 const needPartner=p=>{if(!p)fail(401,'TOKEN_REQUIRED','Header Authorization: Bearer <token> diperlukan');};
 const getRoom=async(db,id)=>{const row=await one(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.id=?',id);if(!row)fail(404,'ROOM_NOT_FOUND','Tipe kamar tidak ditemukan');return row;};
@@ -541,7 +542,7 @@ export default {
     if(method==='GET'&&pathname==='/dashboard'){const u=await staffFromCookie(req,env.DB);if(!u)return Response.redirect(new URL('/login',req.url),302);return withHeaders(await respondAsset(env,req,'/dashboard'),req,env);}
     const api=pathname.startsWith('/api/v1/')?pathname.slice('/api/v1'.length):pathname;
     const user=pathname.startsWith('/api/v1/admin/')||pathname.startsWith('/api/v1/auth/')?await staffFromCookie(req,env.DB):null;
-    const partner=api.startsWith('/auth/')||api.startsWith('/admin/')?null:await partnerFromRequest(req,env.DB);
+    const partner=api.startsWith('/auth/')||api.startsWith('/admin/')?null:await partnerFromRequest(req,env.DB,env);
     let result;
     if(lodgingRoute.test(api)){logPeer=peerName(partner?.name);logPartnerId=partner?.id;}
     if(pathname.startsWith('/api/v1/')&&lodgingRoute.test(api))result=await handleLodging(req,env,partner,api,requireBody);
