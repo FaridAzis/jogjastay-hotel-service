@@ -293,3 +293,166 @@ BEGIN
  AND o.state='REFUND_VERIFYING' AND i.state='CONFIRM_FAILED' AND i.hold_id IS NOT NULL AND i.amount=NEW.amount)
  THEN RAISE(ABORT,'Refund prerequisites changed') END;
 END;
+
+-- Incoming partner cancellation journal; separate from outbound origin refunds.
+CREATE TABLE IF NOT EXISTS lodging_cancellations (
+ partner_id INTEGER NOT NULL REFERENCES api_clients(id),
+ idem_key TEXT NOT NULL,
+ hold_id TEXT NOT NULL UNIQUE REFERENCES lodging_holds(id),
+ fingerprint TEXT NOT NULL,
+ refund_amount INTEGER NOT NULL CHECK(refund_amount>=0),
+ payment_state TEXT NOT NULL CHECK(payment_state IN ('paid','refunded','partially_refunded','not_applicable')),
+ created_at TEXT NOT NULL,
+ PRIMARY KEY(partner_id,idem_key)
+);
+
+-- Durable scheduler state, scoped per partner and environment.
+CREATE TABLE IF NOT EXISTS booking_event_sync_state (
+ scope TEXT NOT NULL, provider TEXT NOT NULL,
+ failures INTEGER NOT NULL DEFAULT 0, next_attempt_ms INTEGER NOT NULL DEFAULT 0,
+ lease_id TEXT, last_attempt_ms INTEGER, last_success_ms INTEGER,
+ sync_state TEXT NOT NULL DEFAULT 'lagging' CHECK(sync_state IN ('current','lagging','failed')),
+ PRIMARY KEY(scope,provider)
+);
+
+-- Separate candidate stream: do not replace legacy cursor or advertise until cutover.
+CREATE TABLE IF NOT EXISTS canonical_booking_event_outbox (
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+ event_type TEXT NOT NULL CHECK(event_type IN ('booking.created','booking.changed')),
+ resource_id TEXT NOT NULL, visit_date TEXT NOT NULL, end_date TEXT,
+ quantity INTEGER NOT NULL CHECK(quantity>0),
+ status TEXT NOT NULL CHECK(status IN ('awaiting_payment','reserved','released','expired','cancelled')),
+ previous_status TEXT CHECK(previous_status IN ('awaiting_payment','reserved','released','expired','cancelled')),
+ previous_date TEXT,
+ payment_state TEXT CHECK(payment_state IN ('unpaid','paid','failed','refunded','partially_refunded','not_applicable')),
+ occurred_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS canonical_hold_insert_v1 AFTER INSERT ON lodging_holds
+WHEN NEW.state='awaiting_payment' BEGIN
+ INSERT INTO canonical_booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_status,payment_state,occurred_at) VALUES('booking.created',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,'awaiting_payment',NULL,'unpaid',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS canonical_hold_change_v1 AFTER UPDATE OF state ON lodging_holds
+WHEN OLD.state='awaiting_payment' AND NEW.state IN ('reserved','cancelled','expired') BEGIN
+ INSERT INTO canonical_booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_status,payment_state,occurred_at) VALUES('booking.changed',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,CASE WHEN NEW.state='cancelled' THEN 'released' ELSE NEW.state END,'awaiting_payment','unpaid',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS canonical_provider_cancel_v1 AFTER INSERT ON lodging_cancellations BEGIN
+ INSERT INTO canonical_booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_status,payment_state,occurred_at)
+ SELECT 'booking.changed',h.room_id,h.check_in_date,h.check_out_date,1,'cancelled','reserved',NEW.payment_state,strftime('%Y-%m-%dT%H:%M:%fZ','now')
+ FROM lodging_holds h WHERE h.id=NEW.hold_id;
+END;
+CREATE TRIGGER IF NOT EXISTS canonical_direct_booking_insert_v1 AFTER INSERT ON bookings
+WHEN NOT EXISTS(SELECT 1 FROM lodging_holds WHERE booking_id=NEW.id) BEGIN
+ INSERT INTO canonical_booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_status,payment_state,occurred_at) VALUES('booking.created',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,CASE WHEN NEW.status='cancelled' THEN 'cancelled' ELSE 'reserved' END,NULL,CASE WHEN NEW.payment_status IN ('unpaid','paid','failed','refunded','partially_refunded','not_applicable') THEN NEW.payment_status ELSE NULL END,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+CREATE TRIGGER IF NOT EXISTS canonical_booking_change_v1 AFTER UPDATE ON bookings
+WHEN (OLD.status IS NOT NEW.status OR OLD.check_in_date IS NOT NEW.check_in_date OR OLD.check_out_date IS NOT NEW.check_out_date OR OLD.room_id IS NOT NEW.room_id OR OLD.payment_status IS NOT NEW.payment_status)
+ AND NOT EXISTS(SELECT 1 FROM lodging_holds h JOIN lodging_cancellations c ON c.hold_id=h.id WHERE h.booking_id=NEW.id)
+BEGIN
+ INSERT INTO canonical_booking_event_outbox(event_type,resource_id,visit_date,end_date,quantity,status,previous_status,payment_state,occurred_at,previous_date)
+ VALUES('booking.changed',NEW.room_id,NEW.check_in_date,NEW.check_out_date,1,CASE WHEN NEW.status='cancelled' THEN 'cancelled' ELSE 'reserved' END,CASE WHEN OLD.status='cancelled' THEN 'cancelled' ELSE 'reserved' END,CASE WHEN NEW.payment_status IN ('unpaid','paid','failed','refunded','partially_refunded','not_applicable') THEN NEW.payment_status ELSE NULL END,strftime('%Y-%m-%dT%H:%M:%fZ','now'),OLD.check_in_date);
+END;
+
+
+CREATE TABLE IF NOT EXISTS hotel_origin_cancellations (
+ booking_id TEXT NOT NULL, item_id TEXT NOT NULL,
+ cancel_key TEXT NOT NULL UNIQUE, reference TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('requested','pending_confirmation','done','rejected','manual_required')),
+ armed INTEGER NOT NULL DEFAULT 0, owner TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+ refund_amount INTEGER CHECK(refund_amount IS NULL OR refund_amount>=0), payment_state TEXT, error_code TEXT,
+ PRIMARY KEY(booking_id,item_id), FOREIGN KEY(booking_id,item_id) REFERENCES hotel_origin_items(booking_id,item_id)
+);
+
+CREATE TABLE IF NOT EXISTS hotel_origin_primary_cancellations (
+ booking_id TEXT PRIMARY KEY REFERENCES hotel_origin_orders(booking_id), reference TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('requested','done','manual_required')),
+ refund_amount INTEGER CHECK(refund_amount IS NULL OR refund_amount>=0),payment_state TEXT,error_code TEXT
+);
+CREATE TRIGGER IF NOT EXISTS hotel_origin_primary_cancel_v1 BEFORE UPDATE OF state ON hotel_origin_primary_cancellations
+WHEN OLD.state<>'done' AND NEW.state='done' BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM bookings b JOIN hotel_origin_orders o ON o.booking_id=b.id
+ WHERE b.id=NEW.booking_id AND b.source='website' AND b.status='confirmed' AND b.payment_status='paid'
+ AND b.paid_amount=o.room_total AND b.total_price=o.room_total AND o.payment_state='paid' AND o.state='CONFIRMED' AND o.owner IS NULL
+ AND b.check_out_date>date('now','+7 hours') AND NEW.refund_amount=CAST(ROUND(b.paid_amount * CASE WHEN julianday(b.check_in_date)-julianday(date('now','+7 hours'))>=3 THEN 1.0 WHEN b.check_in_date>date('now','+7 hours') THEN 0.5 ELSE 0 END) AS INTEGER))
+ OR NOT EXISTS(SELECT 1 FROM hotel_origin_items WHERE booking_id=NEW.booking_id)
+ OR EXISTS(SELECT 1 FROM hotel_origin_items i LEFT JOIN hotel_origin_cancellations c ON c.booking_id=i.booking_id AND c.item_id=i.item_id
+ WHERE i.booking_id=NEW.booking_id AND (i.state<>'CONFIRMED' OR c.state IS NOT 'done'))
+ THEN RAISE(ABORT,'Primary cancellation prerequisites changed') END;
+ UPDATE bookings SET status='cancelled',cancelled_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),cancel_reason='customer_request',refund_amount=NEW.refund_amount,payment_status=NEW.payment_state WHERE id=NEW.booking_id;
+END;
+
+CREATE TABLE IF NOT EXISTS hotel_origin_recovery (
+ booking_id TEXT PRIMARY KEY REFERENCES hotel_origin_orders(booking_id),
+ started_ms INTEGER NOT NULL, deadline_ms INTEGER NOT NULL, next_attempt_ms INTEGER NOT NULL,
+ lease_id TEXT, lease_until_ms INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','done','manual_required'))
+);
+CREATE INDEX IF NOT EXISTS hotel_origin_recovery_due ON hotel_origin_recovery(state,next_attempt_ms);
+CREATE TRIGGER IF NOT EXISTS hotel_origin_recovery_start_v1 AFTER UPDATE OF payment_state ON hotel_origin_orders
+WHEN OLD.payment_state='unpaid' AND NEW.payment_state='paid' BEGIN
+ INSERT INTO hotel_origin_recovery(booking_id,started_ms,deadline_ms,next_attempt_ms)
+ VALUES(NEW.booking_id,NEW.updated_ms,NEW.updated_ms+1800000,NEW.updated_ms+120000) ON CONFLICT(booking_id) DO NOTHING;
+END;
+
+-- Preserve unpaid on new cancellations without rewriting historical replay.
+CREATE TABLE IF NOT EXISTS lodging_cancel_wire (
+ hold_id TEXT PRIMARY KEY REFERENCES lodging_cancellations(hold_id),
+ payment_state TEXT NOT NULL CHECK(payment_state='unpaid')
+);
+CREATE TRIGGER IF NOT EXISTS lodging_cancel_wire_v1 AFTER INSERT ON lodging_cancellations
+WHEN NEW.payment_state='not_applicable' BEGIN
+ INSERT INTO lodging_cancel_wire(hold_id,payment_state) VALUES(NEW.hold_id,'unpaid');
+END;
+
+CREATE TABLE IF NOT EXISTS interop_log (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, correlation_id TEXT, trace_id TEXT, event_id TEXT,
+ transaction_id TEXT, request_id TEXT, source TEXT NOT NULL,target TEXT NOT NULL,direction TEXT NOT NULL,
+ operation TEXT NOT NULL,contract_version TEXT NOT NULL,http_status INTEGER,business_status TEXT,
+ latency_ms INTEGER,retry_count INTEGER NOT NULL,error_code TEXT,before_json TEXT,after_json TEXT,
+ receiver_action TEXT,created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS interop_log_correlation ON interop_log(correlation_id,seq);
+CREATE INDEX IF NOT EXISTS interop_log_created ON interop_log(created_at);
+
+-- Review retries may only supersede unpaid, fully compensated attempts.
+CREATE TABLE IF NOT EXISTS hotel_origin_review_history (
+ booking_id TEXT NOT NULL, prior_reference TEXT PRIMARY KEY, new_reference TEXT NOT NULL UNIQUE,
+ order_snapshot TEXT NOT NULL, item_snapshot TEXT NOT NULL, price_snapshot TEXT NOT NULL, created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hotel_origin_review_history_booking ON hotel_origin_review_history(booking_id);
+CREATE TABLE IF NOT EXISTS hotel_origin_review_prices (
+ booking_id TEXT NOT NULL,item_id TEXT NOT NULL,observed_total INTEGER NOT NULL CHECK(observed_total>=0),
+ PRIMARY KEY(booking_id,item_id)
+);
+
+CREATE TABLE IF NOT EXISTS hotel_origin_primary_cancellations (
+ booking_id TEXT PRIMARY KEY REFERENCES hotel_origin_orders(booking_id), reference TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN ('requested','done','manual_required')),
+ refund_amount INTEGER CHECK(refund_amount IS NULL OR refund_amount>=0),payment_state TEXT,error_code TEXT
+);
+DROP TRIGGER IF EXISTS hotel_origin_primary_cancel_v1;
+CREATE TRIGGER IF NOT EXISTS hotel_origin_primary_cancel_v2 BEFORE UPDATE OF state ON hotel_origin_primary_cancellations
+WHEN OLD.state<>'done' AND NEW.state='done' BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM bookings b JOIN hotel_origin_orders o ON o.booking_id=b.id
+ WHERE b.id=NEW.booking_id AND b.source='website' AND b.status='confirmed' AND b.payment_status='paid'
+ AND b.paid_amount=o.room_total AND b.total_price=o.room_total AND o.payment_state='paid' AND o.state IN ('CONFIRMED','PARTIAL') AND o.owner IS NULL
+ AND b.check_out_date>date('now','+7 hours') AND NEW.refund_amount=CAST(ROUND(b.paid_amount * CASE WHEN julianday(b.check_in_date)-julianday(date('now','+7 hours'))>=3 THEN 1.0 WHEN b.check_in_date>date('now','+7 hours') THEN 0.5 ELSE 0 END) AS INTEGER))
+ OR EXISTS(SELECT 1 FROM hotel_origin_items i LEFT JOIN hotel_origin_cancellations c ON c.booking_id=i.booking_id AND c.item_id=i.item_id
+ WHERE i.booking_id=NEW.booking_id AND NOT ((i.state='CONFIRMED' AND c.state IS 'done') OR (i.state='CONFIRM_FAILED' AND EXISTS(SELECT 1 FROM hotel_origin_refunds f WHERE f.booking_id=i.booking_id AND f.item_id=i.item_id AND f.amount=i.amount))))
+ THEN RAISE(ABORT,'Primary cancellation prerequisites changed') END;
+ UPDATE bookings SET status='cancelled',cancelled_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),cancel_reason='customer_request',refund_amount=NEW.refund_amount,payment_status=NEW.payment_state WHERE id=NEW.booking_id;
+END;
+
+-- One paid transition owns both the local room receipt and gross basket receipt.
+CREATE TRIGGER IF NOT EXISTS hotel_origin_pay_v1 BEFORE UPDATE OF payment_state ON hotel_origin_orders
+WHEN OLD.payment_state='unpaid' AND NEW.payment_state='paid' BEGIN
+ SELECT CASE WHEN NEW.state<>'PAID_CONFIRMING' OR OLD.state<>'PREPARING' OR NEW.owner IS NULL OR NEW.owner IS NOT OLD.owner
+ OR NOT EXISTS(SELECT 1 FROM bookings b WHERE b.id=NEW.booking_id AND b.source='website' AND b.status='confirmed' AND b.payment_status='unpaid' AND b.total_price=NEW.room_total)
+ OR NEW.total<>NEW.room_total+COALESCE((SELECT SUM(amount) FROM hotel_origin_items WHERE booking_id=NEW.booking_id),0)
+ OR (NOT EXISTS(SELECT 1 FROM hotel_origin_items WHERE booking_id=NEW.booking_id) AND NOT EXISTS(SELECT 1 FROM hotel_origin_review_history WHERE booking_id=NEW.booking_id AND new_reference=NEW.reference))
+ OR EXISTS(SELECT 1 FROM hotel_origin_items WHERE booking_id=NEW.booking_id AND (state<>'HELD' OR hold_id IS NULL OR expires_at IS NULL OR julianday(expires_at) IS NULL OR julianday(expires_at)<=julianday('now','+30 seconds')))
+ THEN RAISE(ABORT,'Origin payment prerequisites changed') END;
+ UPDATE bookings SET payment_status='paid',payment_method=NEW.method,paid_amount=total_price,paid_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=NEW.booking_id;
+END;
+
+-- Staging-only diagnostics. No event payload, PII, secret or raw exception.
+CREATE TABLE IF NOT EXISTS booking_event_staging_diagnostics (provider TEXT PRIMARY KEY CHECK(provider IN ('transport','wisata')), attempt_ms INTEGER NOT NULL, code TEXT NOT NULL CHECK(length(code)<=64));

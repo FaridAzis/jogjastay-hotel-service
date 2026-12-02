@@ -496,3 +496,35 @@ test('website email-authorized simulation payment records exact room amount only
  assert.equal(paid.data.payment.paidAmount,booking.data.totalPrice);
  assert.equal((await call(path,'POST',{method:'qris'},headers)).data.code,'ALREADY_PAID');
 });
+
+
+test('safe unpaid review can be abandoned; paid, held, unknown and claimed reviews stay protected',async()=>{
+ const room=(await call('/api/v1/hotels/H01')).data.rooms[0];
+ const cases=[
+  {state:'REVIEW_REQUIRED',line:'RELEASED',allowed:true},
+  {state:'REVIEW_REQUIRED',line:'HOLD_FAILED',allowed:true},
+  {state:'REVIEW_REQUIRED',line:'HELD'},
+  {state:'REVIEW_REQUIRED',line:'RELEASE_UNKNOWN'},
+  {state:'UNKNOWN_BEFORE_PAYMENT',line:'HOLD_UNKNOWN'},
+  {state:'REVIEW_REQUIRED',line:'RELEASED',owner:'retry-owner'},
+  {state:'REVIEW_REQUIRED',line:'CONFIRMED'},
+ ];
+ for(let i=0;i<cases.length;i++){
+  const x=cases[i],email='abandon-review-'+i+'@example.test';
+  const made=await call('/api/v1/hotel-bookings','POST',{hotelId:'H01',roomId:room.roomId,guestName:'Synthetic review',guestEmail:email,guestPhone:'080000000000',guests:1,checkIn:addDays(100+i*3),checkOut:addDays(101+i*3),lookupMode:'email'});
+  assert.equal(made.status,201);
+  const id=made.data.bookingId,url='/api/v1/hotel-bookings/'+id,h={'X-Booking-Email':encodeURIComponent(email)};
+  db.prepare("INSERT INTO hotel_origin_orders(booking_id,fingerprint,state,payment_state,reference,method,room_total,total,owner,updated_ms) VALUES(?,?,?,'unpaid',?,'qris',?,?,?,?)").run(id,'fingerprint-'+id,x.state,'PAY-'+id,made.data.totalPrice,made.data.totalPrice+100,x.owner??null,Date.now());
+  db.prepare("INSERT INTO hotel_origin_items(booking_id,item_id,provider,offer_id,resource_id,start_date,end_date,quantity,amount,state) VALUES(?,?,'wisata','offer','66',?,?,1,100,?)").run(id,'line-'+id,addDays(100+i*3),addDays(100+i*3),x.line);
+  assert.equal((await call(url,'DELETE',{reason:'wrong owner'})).status,403);
+  assert.equal((await call(url+'/pay','POST',{method:'qris'},h)).status,409);
+  const cancelled=await call(url,'DELETE',{reason:'decline revised price'},h);
+  assert.equal(cancelled.status,x.allowed?200:409,JSON.stringify(cancelled.data));
+  const row=db.prepare('SELECT status,payment_status,paid_amount FROM bookings WHERE id=?').get(id);
+  assert.equal(row.status,x.allowed?'cancelled':'confirmed');assert.equal(row.payment_status,'unpaid');assert.equal(row.paid_amount,0);
+  if(x.allowed)assert.equal(cancelled.data.refund.amount,0);
+  assert.equal(db.prepare('SELECT state FROM hotel_origin_orders WHERE booking_id=?').get(id).state,x.state);
+  assert.equal(db.prepare('SELECT state FROM hotel_origin_items WHERE booking_id=?').get(id).state,x.line);
+  if(x.allowed)assert.equal((await call(url+'/pay','POST',{method:'qris'},h)).status,409);
+ }
+});

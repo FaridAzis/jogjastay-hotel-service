@@ -226,11 +226,12 @@ try{
  await p.selectOption('#addonDestination','1');await p.fill('#addonVisitDate',d1);await p.click('#addonCheck');await p.click('#addonApply');
  await p.fill('#addonVisitDate',day(11));await p.click('#addonCheck');await p.click('#addonApply');
  assert.equal(await p.locator('#originSelected [data-origin-remove]').count(),3);
+ await p.screenshot({path:'hotel-origin-selection.png',fullPage:true});
  await p.click('#bookBtn');assert.equal(writes.length,0);
  await p.check('#originConsent');await p.click('#bookBtn');await p.locator('#originPayForm').waitFor();assert.equal(writes.length,1);assert.equal(writes[0].p,'/api/v1/hotel-bookings');
  await p.check('#originPayForm [name=consent]');await p.click('#originPayBtn');await p.getByRole('heading',{name:'Seluruh layanan terkonfirmasi'}).waitFor();
  assert.equal(writes.length,2);assert.equal(writes[1].p,'/api/v1/hotel-bookings/HB-TEST/origin-checkout');
- assert.match(await p.locator('#modalPanel').innerText(),/PAY-ORIGIN-QA/);assert.match(await p.locator('#modalPanel').innerText(),/V-QA-2/);await p.close();
+ assert.match(await p.locator('#modalPanel').innerText(),/PAY-ORIGIN-QA/);assert.match(await p.locator('#modalPanel').innerText(),/V-QA-2/);await p.screenshot({path:'hotel-origin-receipt.png',fullPage:true});await p.close();
  console.log('PASS Hotel origin multi-add-on UI uses one origin payment mutation and displays verified vouchers (mock responses).');
  originResult=null;writes=[];catalogRevision=0;p=await open();
  await p.locator('#originSelection').waitFor({state:'visible'});
@@ -239,6 +240,6 @@ try{
  assert.equal(writes.length,1);catalogRevision=1;
  await p.check('#originPayForm [name=consent]');await p.click('#originPayBtn');
  await p.getByText('Katalog layanan berubah. Pembayaran belum dilakukan. Kelola reservasi untuk meninjau ulang pilihan.',{exact:true}).waitFor();
- assert.equal(await p.locator('#originPayBtn').isDisabled(),true);assert.equal(writes.length,1);await p.close();
+ assert.equal(await p.locator('#originPayBtn').isDisabled(),true);assert.equal(writes.length,1);await p.screenshot({path:'hotel-origin-review.png',fullPage:true});await p.close();
  console.log('PASS Hotel payment review invalidates stale catalogue before the first payment mutation.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

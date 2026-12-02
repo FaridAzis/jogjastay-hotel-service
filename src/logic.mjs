@@ -2,6 +2,9 @@ import {hotelCityFromAny,wisataSlugFromAny,asDestination,semanticRegion} from '.
 export const REGIONS = Object.freeze(['Kota Yogyakarta','Sleman','Bantul','Gunungkidul','Kulon Progo']);
 export const METHODS = Object.freeze(['transfer','kartu','e-wallet','qris','tunai']);
 export const POLICY = 'Refund 100% jika dibatalkan ≥ 3 hari sebelum check-in, 50% jika 1–2 hari sebelumnya, dan tanpa refund pada hari check-in.';
+export function supportsInteropContract(version) {
+  return version === '0.2.0' || version === '0.3.0';
+}
 export class ApiError extends Error { constructor(status, code, message){ super(message); this.status=status; this.code=code; } }
 export function normRegion(value){return hotelCityFromAny(value);}
 export function wisataRegionSlug(city){return wisataSlugFromAny(city);}

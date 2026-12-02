@@ -1,5 +1,7 @@
+import {recordLog,operation} from './interop-log.mjs';
+import {traceHeaders} from './trace-context.mjs';
 // JogjaStay-owned consumer for the existing six-operation Wisata Contract 0.2.
-import {ApiError,safePublicUrl} from './logic.mjs';
+import {supportsInteropContract,ApiError,safePublicUrl} from './logic.mjs';
 const fail=(status,code,message)=>{throw new ApiError(status,code,message);};
 const one=(db,sql,...args)=>db.prepare(sql).bind(...args).first();
 const run=(db,sql,...args)=>db.prepare(sql).bind(...args).run();
@@ -24,24 +26,25 @@ export function wisataInterop(env){
  async function request(path,{method='GET',query,key,body}={}){
   const u=new URL('/api/v1/interop/'+path,base);
   if(query)u.search=new URLSearchParams(query);
-  let res,data;
+  let res,data;const started=Date.now();
   try{
-   const req=new Request(u,{method,redirect:'manual',headers:{Accept:'application/json',Authorization:'Bearer '+env.WISATA_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(6000)});
+   const req=new Request(u,{method,redirect:'manual',headers:{...traceHeaders(env.interopTrace),Accept:'application/json',Authorization:'Bearer '+env.WISATA_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(6000)});
    res=env.WISATA_SERVICE?await env.WISATA_SERVICE.fetch(req):await fetch(req);
    if(res.status>=300&&res.status<400||!res.headers.get('content-type')?.includes('application/json'))throw Error('unexpected response');
    const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('large response');
    data=JSON.parse(raw);if(!data||typeof data!=='object'||Array.isArray(data))throw Error('invalid response');
-  }catch{fail(503,'WISATA_RESULT_UNKNOWN','Status wisata belum dapat dipastikan. Gunakan pilihan yang sama untuk mencoba lagi.');}
+  }catch{await recordLog(env,{peer:'wisata',op:operation(path,method),status:res?.status??null,started,before:body,trace:env.interopTrace,correlation:env.interopTrace?.correlationId});fail(503,'WISATA_RESULT_UNKNOWN','Status wisata belum dapat dipastikan. Gunakan pilihan yang sama untuk mencoba lagi.');}
+  await recordLog(env,{peer:'wisata',op:operation(path,method),status:res.status,started,before:body,data,trace:env.interopTrace,correlation:env.interopTrace?.correlationId});
   if(!res.ok){
    const code=typeof data.code==='string'&&/^[A-Z0-9_]{1,60}$/.test(data.code)?data.code:'WISATA_RESULT_UNKNOWN';
-   if([400,401,403,404,409,415,422].includes(res.status)&&['INVALID_OFFER','NOT_AVAILABLE','CONSENT_REQUIRED','INVALID_PAYMENT','HOLD_EXPIRED','HOLD_RELEASED','ALREADY_CONFIRMED','NOT_FOUND','UNAUTHORIZED','INVALID_CUSTOMER','INVALID_QUANTITY','IDEMPOTENCY_CONFLICT','BAD_JSON'].includes(code))fail(res.status,code,'Permintaan wisata ditolak: '+code);
+   if([400,401,403,404,409,415,422].includes(res.status)&&['INVALID_OFFER','NOT_AVAILABLE','CONSENT_REQUIRED','INVALID_PAYMENT','HOLD_EXPIRED','HOLD_RELEASED','ALREADY_CONFIRMED','NOT_FOUND','UNAUTHORIZED','INVALID_CUSTOMER','INVALID_QUANTITY','IDEMPOTENCY_CONFLICT','CANCEL_NOT_ALLOWED','BAD_JSON'].includes(code))fail(res.status,code,'Permintaan wisata ditolak: '+code);
    fail(503,'WISATA_RESULT_UNKNOWN','Status wisata belum dapat dipastikan. Gunakan pilihan yang sama untuk mencoba lagi.');
   }
   return data;
  }
  async function capability(){
   const cap=await request('capabilities');
-  if(cap.contract!=='0.2.0'||cap.provider!=='wisata'||cap.holds!==true||cap.durableStorage!==true||cap.holdTtlMinutes!==15||cap.paymentSupported!==true||cap.paymentMode!=='simulated'||!cap.entityTypes?.includes('tourist_attraction'))fail(503,'WISATA_NOT_READY','Provider wisata belum mendukung reservasi dan pembayaran persisten.');
+  if(!supportsInteropContract(cap.contract)||cap.provider!=='wisata'||cap.holds!==true||cap.durableStorage!==true||cap.holdTtlMinutes!==15||cap.paymentSupported!==true||cap.paymentMode!=='simulated'||!cap.entityTypes?.includes('tourist_attraction'))fail(503,'WISATA_NOT_READY','Provider wisata belum mendukung reservasi dan pembayaran persisten.');
   if(!Array.isArray(cap.requiredCustomerFields)||cap.requiredCustomerFields.some(f=>!['name','email','phone'].includes(f)))fail(503,'WISATA_NOT_READY','Kebutuhan data wisata belum sesuai.');
   return cap;
  }

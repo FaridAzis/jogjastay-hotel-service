@@ -1,9 +1,32 @@
 name: PM preflight - JogjaStay regression
 on:
-  push:
+  pull_request:
     branches: [prep/pm-030-baseline]
+  push:
+    branches: [prep/pm-030-baseline, feat/hotel-consumer-03]
     paths:
       - 'src/worker.mjs'
+      - 'src/lodging-interop.mjs'
+      - 'src/booking-events.mjs'
+      - 'test/booking-events.test.mjs'
+      - 'db/schema.sql'
+      - 'tools/verify-migration-local.py'
+      - 'db/migrations/015_origin_recovery.sql'
+      - 'db/migrations/016_lodging_cancel_wire.sql'
+      - 'db/migrations/017_interop_log.sql'
+      - 'db/migrations/018_origin_review.sql'
+      - 'db/migrations/019_partial_origin_cancel.sql'
+      - 'db/migrations/020_atomic_origin_payment.sql'
+      - 'src/interop-log.mjs'
+      - 'db/migrations/014_origin_primary_cancellations.sql'
+      - 'db/migrations/013_origin_cancellations.sql'
+      - 'db/migrations/012_canonical_booking_events.sql'
+      - 'db/migrations/011_booking_event_sync_state.sql'
+      - 'db/migrations/010_lodging_cancellations.sql'
+      - 'test/lodging-provider.test.mjs'
+      - 'src/origin-checkout.mjs'
+      - 'public/app.js'
+      - 'test/origin-line-limit.test.mjs'
       - 'test/webhook-flag.test.mjs'
       - '.github/workflows/pm-preflight-regression.yml'
 permissions:
@@ -19,7 +42,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Checkout exact final contract
+        uses: actions/checkout@v4
+        with:
+          repository: Sapexxx/jogjatrip-itinerary
+          ref: 2b6e8f2f830761bbcf41d06a920dc1f538a052c1
+          path: qa-canonical
+          persist-credentials: false
+      - name: Install isolated canonical checker dependencies
+        run: npm ci --prefix qa-canonical/tools --no-audit --no-fund
+      - name: Verify ordered migration chain on disposable SQLite
+        run: python3 tools/verify-migration-local.py
       - name: Test exact opt-in and existing local tests
         run: |
           node --test test/webhook-flag.test.mjs
           npm run check
+      - name: Run canonical checker against disposable hotel fixture
+        run: CANONICAL_CHECKER="$PWD/qa-canonical/tools/interop-contract-check.mjs" node --test --test-name-pattern="canonical external checker" test/lodging-provider.test.mjs

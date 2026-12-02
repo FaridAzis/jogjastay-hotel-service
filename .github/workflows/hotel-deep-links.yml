@@ -1,9 +1,9 @@
 name: Verify JogjaStay deep-link handoff
 on:
   pull_request:
-    branches: [main]
+    branches: [main, prep/pm-030-baseline]
   push:
-    branches: [main, feat/jogjatrans-deep-links]
+    branches: [main, feat/jogjatrans-deep-links, feat/hotel-consumer-03]
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,6 +45,9 @@ jobs:
             hotel-outbound-wisata.png
             hotel-outbound-transport.png
             hotel-outbound-failure.png
+            hotel-origin-selection.png
+            hotel-origin-receipt.png
+            hotel-origin-review.png
           if-no-files-found: ignore
 
   deploy:

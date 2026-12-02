@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=20261128-wisata-provider">
+  <link rel="stylesheet" href="style.css?v=20261202-catalog-accessibility">
   <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 </head>
 <body>
@@ -132,13 +132,13 @@
 
     <div class="filters">
       <div class="filter-row">
-        <div class="chips" id="typeChips" role="tablist">
-          <button class="chip active" data-type="">Semua tipe</button>
-          <button class="chip" data-type="Standard">Standard</button>
-          <button class="chip" data-type="Deluxe">Deluxe</button>
-          <button class="chip" data-type="Suite">Suite</button>
-          <button class="chip" data-type="Villa">Villa</button>
-          <button class="chip" data-type="Family">Family</button>
+        <div class="chips" id="typeChips" role="group" aria-label="Tipe kamar">
+          <button class="chip active" data-type="" aria-pressed="true">Semua tipe</button>
+          <button class="chip" data-type="Standard" aria-pressed="false">Standard</button>
+          <button class="chip" data-type="Deluxe" aria-pressed="false">Deluxe</button>
+          <button class="chip" data-type="Suite" aria-pressed="false">Suite</button>
+          <button class="chip" data-type="Villa" aria-pressed="false">Villa</button>
+          <button class="chip" data-type="Family" aria-pressed="false">Family</button>
         </div>
         <button class="btn-filter-toggle" id="filterToggle" aria-expanded="false">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
@@ -253,6 +253,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-<script src="app.js?v=20261128-wisata-provider"></script>
+<script src="app.js?v=20261202-catalog-accessibility"></script>
 </body>
 </html>

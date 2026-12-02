@@ -1,5 +1,7 @@
+import {recordLog,operation} from './interop-log.mjs';
+import {traceHeaders} from './trace-context.mjs';
 // Server-only draft adapter. Compare wire shape with the master Contract 0.2 before merge.
-import {ApiError} from './logic.mjs';
+import {supportsInteropContract,ApiError} from './logic.mjs';
 const PROD = 'https://jogjatrans-service.jogjawisata.workers.dev';
 const STAGE = 'https://jogjatrans-interop-02.jogjawisata.workers.dev';
 const LOOPBACK = new Set(['localhost','127.0.0.1','[::1]']);
@@ -39,7 +41,7 @@ const codeSafe=s=>typeof s==='string'&&/^[A-Z0-9_]{1,60}$/.test(s)?s:'TRANSPORT_
 const providerRejections = new Map([
   [400,new Set(['CONSENT_REQUIRED','BAD_JSON','INVALID_CUSTOMER','INVALID_QUANTITY','INVALID_HOLD','IDEMPOTENCY_REQUIRED','INVALID_EXTERNAL_REF','INVALID_REQUEST','VALIDATION_ERROR','INVALID_PAYMENT'])],
   [401,new Set(['UNAUTHORIZED','INVALID_TOKEN'])],
-  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE','IDEMPOTENCY_CONFLICT','ALREADY_CONFIRMED'])],
+  [409,new Set(['NOT_AVAILABLE','HOLD_EXPIRED','HOLD_RELEASED','HOLD_NOT_ACTIVE','IDEMPOTENCY_CONFLICT','ALREADY_CONFIRMED','CANCEL_NOT_ALLOWED'])],
   [415,new Set(['UNSUPPORTED_MEDIA_TYPE'])], [422,new Set(['INVALID_OFFER'])],
   [503,new Set(['INTEROP_NOT_CONFIGURED'])]
 ]);
@@ -51,15 +53,16 @@ export function transportInterop(env){
     if(!enabled(env)||!tokenReady(env))fail(503,'TRANSPORT_INTEROP_DISABLED','Reservasi rental langsung belum tersedia.');
     const url=new URL('/api/v1/interop/'+path,transportOrigin(env));
     if(query)url.search=new URLSearchParams(query).toString();
-    let res,data;
+    let res,data;const started=Date.now();
     try{
-      const req=new Request(url.href,{method,redirect:'manual',headers:{Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
+      const req=new Request(url.href,{method,redirect:'manual',headers:{...traceHeaders(env.interopTrace),Accept:'application/json',Authorization:'Bearer '+env.TRANSPORT_PARTNER_TOKEN,...(key?{'Idempotency-Key':key}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(4500)});
       res=env.TRANSPORT_SERVICE?await env.TRANSPORT_SERVICE.fetch(req):await fetch(req);
       if(res.status>=300&&res.status<400)throw Error('Unexpected redirect');
       if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw Error('invalid type');
       const raw=await res.text();if(new TextEncoder().encode(raw).length>512000)throw Error('too large');
       data=JSON.parse(raw);if(!asObject(data))throw Error('invalid json');
-    }catch{fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');}
+    }catch{await recordLog(env,{peer:'transport',op:operation(path,method),status:res?.status??null,started,before:body,trace:env.interopTrace,correlation:env.interopTrace?.correlationId});fail(502,'TRANSPORT_UNKNOWN','Respons rental belum dapat dipastikan.');}
+    await recordLog(env,{peer:'transport',op:operation(path,method),status:res.status,started,before:body,data,trace:env.interopTrace,correlation:env.interopTrace?.correlationId});
     if(!res.ok){
       const code=codeSafe(data.code);
       if (!providerRejections.get(res.status)?.has(code))
@@ -74,11 +77,12 @@ export function transportInterop(env){
     return data;
   }
   return {
-    async getCapabilities(){const d=await request('capabilities');if(d.contract!=='0.2.0'||d.provider!=='transport'||d.holds!==true||d.durableStorage!==true||d.holdTtlMinutes!==15||!d.entityTypes?.includes('vehicle_rental'))fail(503,'TRANSPORT_NOT_READY','Kontrak rental belum siap.');return d;},
+    async getCapabilities(){const d=await request('capabilities');if(!supportsInteropContract(d.contract)||d.provider!=='transport'||d.holds!==true||d.durableStorage!==true||d.holdTtlMinutes!==15||!d.entityTypes?.includes('vehicle_rental'))fail(503,'TRANSPORT_NOT_READY','Kontrak rental belum siap.');return d;},
     async getOffers(query){const d=await request('offers',{query});if(d.provider!=='transport'||!Array.isArray(d.offers))fail(502,'TRANSPORT_BAD_RESPONSE','Penawaran kendaraan tidak valid.');return d.offers.filter(v=>idValid(v.resourceId)&&typeof v.offerId==='string'&&v.offerId.length<=400&&typeof v.name==='string'&&v.provider==='transport'&&v.entityType==='vehicle_rental'&&v.startDate===query.startDate&&v.endDate===query.endDate&&v.type===query.type&&String(v.withDriver)===query.withDriver&&v.currency==='IDR'&&v.priceType==='SIMULATED'&&v.simulation===true&&Number.isSafeInteger(v.totalPrice)&&v.totalPrice>=0&&Number.isSafeInteger(v.unitsAvailable)&&v.unitsAvailable>0&&Date.parse(v.expiresAt)>now()).map(v=>({id:v.resourceId,offerId:v.offerId,name:v.name,type:v.type,withDriver:v.withDriver,startDate:v.startDate,endDate:v.endDate,totalPrice:v.totalPrice,unitsAvailable:v.unitsAvailable,seats:v.seats,currency:'IDR',priceType:'SIMULATED',simulation:true,expiresAt:v.expiresAt}));},
     async createHold(body,key){return status(await request('holds',{method:'POST',body,key}));},
     async confirmHold(id,key,payment){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/confirm',{method:'POST',key,...(payment?{body:{payment}}:{})}));},
     async releaseHold(id,key){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id+'/release',{method:'POST',key}));},
+    async cancelHold(id,key,body){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return request('holds/'+id+'/cancel',{method:'POST',key,body});},
     async getHold(id){if(!idValid(id))fail(400,'INVALID_HOLD','ID hold tidak valid.');return status(await request('holds/'+id));}
   };
 }

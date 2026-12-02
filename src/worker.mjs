@@ -1,8 +1,10 @@
-import {bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
+import {logResponse,incomingTrace,incomingLog,peerName,pruneLog} from './interop-log.mjs';
+import {scheduledBookingEvents,bookingEventPeer,bookingEventFeed,catalogEventFeed,syncBookingEvents,listBookingEvents,syncCatalogEvents,listCatalogEvents,catalogueRevisions} from './booking-events.mjs';
 import {peakUsage} from './room-inventory.mjs';
-import {originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,hasOriginBasket,noOriginBasket} from './origin-checkout.mjs';
+import {scheduledOriginRecovery,originCheckout,originStatus,reconcileOrigin,refundOriginUnfulfilled,cancelOriginAddons,cancelWholeOrigin,hasOriginBasket,noOriginBasket,safePrimaryCancel} from './origin-checkout.mjs';
 import {wisataCheckoutStatus,bookWisataSimulated,wisataInterop} from './wisata-checkout.mjs';
 import {lodgingRoute,handleLodging} from './lodging-interop.mjs';
+import {tripReadonly} from './trip-readonly.mjs';
 import {semanticDescription} from './semantic.mjs';
 import sharedCRS from '../ontology/crs-vocabulary.json' with {type:'json'};
 import {sendBookingConfirmation} from './booking-email.mjs';
@@ -47,7 +49,7 @@ async function initUser(env){
   await run(env.DB,"INSERT OR IGNORE INTO api_clients(name,token_hash,token_prefix) VALUES('Itinerary Yogyakarta',?,?)",await hash(token),token.slice(0,8));
 }
 async function staffFromCookie(req,db){const token=lookupCookie(req);if(!token)return null;const row=await one(db,`SELECT u.id,u.username,u.name,u.role,u.active,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`,await hash(token));return row?.active&&row.expires_at>isoNow()?staffPublic(row):null;}
-async function partnerFromRequest(req,db){const h=req.headers.get('authorization')||'';const m=h.match(/^(Bearer|Token)\s+(.+)$/i);const tok=m?.[2]?.trim()||req.headers.get('x-api-key');if(!tok)return null;const row=await one(db,'SELECT id,name,active FROM api_clients WHERE token_hash=?',await hash(tok));if(!row?.active)fail(401,'INVALID_TOKEN','Token API tidak valid atau dinonaktifkan');return {id:row.id,name:row.name};}
+async function partnerFromRequest(req,db,env){const h=req.headers.get('authorization')||'';const m=h.match(/^(Bearer|Token)\s+(.+)$/i);const tok=m?.[2]?.trim()||req.headers.get('x-api-key');if(!tok)return null;if(tok.startsWith('jtr_ro_')){if(!/^Bearer\s+\S+$/i.test(h)||!await tripReadonly(req,env,tok))fail(401,'INVALID_TOKEN','Token GET-only tidak valid untuk rute ini');return {id:'trip-readonly',name:'trip-readonly'};}const row=await one(db,'SELECT id,name,active FROM api_clients WHERE token_hash=?',await hash(tok));if(!row?.active)fail(401,'INVALID_TOKEN','Token API tidak valid atau dinonaktifkan');return {id:row.id,name:row.name};}
 const needStaff=(u,role)=>{if(!u)fail(401,'UNAUTHENTICATED','Silakan login sebagai staf');if(role&&u.role!==role)fail(403,'FORBIDDEN','Akses khusus admin');};
 const needPartner=p=>{if(!p)fail(401,'TOKEN_REQUIRED','Header Authorization: Bearer <token> diperlukan');};
 const getRoom=async(db,id)=>{const row=await one(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.id=?',id);if(!row)fail(404,'ROOM_NOT_FOUND','Tipe kamar tidak ditemukan');return row;};
@@ -144,9 +146,9 @@ async function payBooking(env,ctx,id,body,actor){
   await audit(env,actor,'booking.pay',id,`SIMULASI ${body.method}`);const updated=toBooking(await getBooking(env.DB,id));await emitWebhook(env,ctx,'booking.paid',updated);return updated;
 }
 async function cancelBooking(env,ctx,id,reason,actor){
-  const b=await getBooking(env.DB,id),info=cancellation(b);if(await hasOriginBasket(env.DB,id))fail(409,'BASKET_EXISTS','Pembatalan keranjang perlu pemeriksaan.');if(!info.allowed)fail(409,'CANNOT_CANCEL',info.reason);
+  const b=await getBooking(env.DB,id),info=cancellation(b);if(!await one(env.DB,'SELECT id FROM bookings WHERE id=? AND '+safePrimaryCancel,id))fail(409,'BASKET_EXISTS','Pembatalan keranjang perlu pemeriksaan.');if(!info.allowed)fail(409,'CANNOT_CANCEL',info.reason);
   const status=b.paid_amount?info.refundAmount===b.paid_amount?'refunded':info.refundAmount>0?'partially_refunded':'paid':b.payment_status;
-  const result=await run(env.DB,"UPDATE bookings SET status='cancelled',cancelled_at=?,cancel_reason=?,refund_amount=?,payment_status=? WHERE id=? AND status='confirmed' AND "+noOriginBasket,isoNow(),t(reason,200),info.refundAmount,status,id);
+  const result=await run(env.DB,"UPDATE bookings SET status='cancelled',cancelled_at=?,cancel_reason=?,refund_amount=?,payment_status=? WHERE id=? AND status='confirmed' AND "+safePrimaryCancel,isoNow(),t(reason,200),info.refundAmount,status,id);
   if(!result.meta?.changes)fail(409,'CANNOT_CANCEL','Booking sudah berubah');
   const response={bookingId:id,status:'cancelled',refund:{percent:b.paid_amount?info.refundPercent:0,amount:info.refundAmount,paymentStatus:status}};
   await audit(env,actor,'booking.cancel',id,`Refund demo Rp${info.refundAmount}`);await emitWebhook(env,ctx,'booking.cancelled',response);return response;
@@ -355,13 +357,15 @@ async function handlePublic(req,env,ctx,method,path,q,partner){
   m=path.match(/^\/hotels\/([^/]+)$/);
   if(method==='GET'&&m){const h=await getHotel(db,decodeURIComponent(m[1]));return json({...toHotel(h),rooms:(await all(db,'SELECT r.*,h.city AS hotel_city FROM rooms r JOIN hotels h ON h.id=r.hotel_id WHERE r.hotel_id=? ORDER BY r.price_per_night',h.id)).map(toRoom)});}
   if(method==='POST'&&path==='/hotel-bookings')return createBooking(req,env,ctx,partner,await requireBody(req));
-  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout|origin-checkout|origin-reconcile|origin-refund))?$/);
+  m=path.match(/^\/hotel-bookings\/([^/]+)(?:\/(pay|interests|rental-status|rental-pay|wisata-checkout|origin-checkout|origin-reconcile|origin-refund|origin-cancel|origin-cancel-all))?$/);
   if(m){const id=decodeURIComponent(m[1]),b=await guardBooking(req,db,partner,id),actor=partner?`partner:${partner.name}`:'tamu';
-    if(['origin-checkout','origin-reconcile','origin-refund'].includes(m[2])){
+    if(['origin-checkout','origin-reconcile','origin-refund','origin-cancel','origin-cancel-all'].includes(m[2])){
       if(partner||b.source!=='website')fail(403,'BOOKING_ACCESS_DENIED','Hanya pemilik pesanan website.');
       if(m[2]==='origin-checkout'&&method==='GET')return json(await originStatus(env,id));
       if(m[2]==='origin-checkout'&&method==='POST')return json(await originCheckout(env,b,await requireBody(req)));
       if(m[2]==='origin-refund'&&method==='POST')return json(await refundOriginUnfulfilled(env,id,await requireBody(req)));
+      if(m[2]==='origin-cancel-all'&&method==='POST')return json(await cancelWholeOrigin(env,id,await requireBody(req)));
+      if(m[2]==='origin-cancel'&&method==='POST')return json(await cancelOriginAddons(env,id,await requireBody(req)));
       if(m[2]==='origin-reconcile'&&method==='POST')return json(await reconcileOrigin(env,id));
     }
     if(m[2]==='rental-pay'){
@@ -502,8 +506,15 @@ function withHeaders(res,req,env){
   return new Response(res.body,{status:res.status,statusText:res.statusText,headers:h});
 }
 export default {
+ async scheduled(_controller,env,ctx){
+  ctx.waitUntil(scheduledBookingEvents(env));
+  ctx.waitUntil(pruneLog(env));
+  const host=env.BOOKING_EVENT_SCOPE==='staging'?'jogjastay-interop-02.jogjawisata.workers.dev':'jogjastay-hotel-service.jogjawisata.workers.dev';
+  ctx.waitUntil(scheduledOriginRecovery({...env,hotelHostname:host}));
+ },
  async fetch(req,env,ctx){
   const url=new URL(req.url),pathname=url.pathname,method=req.method.toUpperCase(),q=url.searchParams;
+  const logStarted=Date.now(),logTrace=incomingTrace(req);let logPeer=null,logPartnerId=null;
   try{
     if(!env.DB)fail(503,'DATABASE_NOT_CONFIGURED','Cloudflare D1 binding DB belum dikonfigurasi');
     if(method==='OPTIONS'&&pathname.startsWith('/api/')){
@@ -515,8 +526,13 @@ export default {
     if(method==='GET'&&['/health','/api/v1/health'].includes(pathname)){
       const row=await one(env.DB,'SELECT COUNT(*) n FROM hotels');return withHeaders(json({status:'ok',service:'hotel-service',database:'D1',hotels:row.n}),req,env);
     }
+    if(method==='GET'&&pathname==='/api/v1/interop/log')return withHeaders(await logResponse(req,env,await staffFromCookie(req,env.DB)),req,env);
     if(method==='GET'&&pathname==='/api/v1/interop/catalog-events')return withHeaders(await catalogEventFeed(req,env),req,env);
-    if(method==='GET'&&pathname==='/api/v1/interop/booking-events')return withHeaders(await bookingEventFeed(req,env),req,env);
+    if(method==='GET'&&pathname==='/api/v1/interop/booking-events'){
+      const result=await bookingEventFeed(req,env),peer=await bookingEventPeer(req,env);
+      if(peer)await incomingLog(env,req,result,peer,logStarted,logTrace);
+      return withHeaders(result,req,env);
+    }
     if(method==='GET'&&pathname==='/api/docs')return withHeaders(await respondAsset(env,req,'/docs'),req,env);
     if(method==='GET'&&pathname==='/api/v1/semantic')return withHeaders(json(sharedCRS),req,env);
     if(method==='GET'&&pathname==='/api/v1/semantic/regions')return withHeaders(json(semanticDescription),req,env);
@@ -526,18 +542,21 @@ export default {
     if(method==='GET'&&pathname==='/dashboard'){const u=await staffFromCookie(req,env.DB);if(!u)return Response.redirect(new URL('/login',req.url),302);return withHeaders(await respondAsset(env,req,'/dashboard'),req,env);}
     const api=pathname.startsWith('/api/v1/')?pathname.slice('/api/v1'.length):pathname;
     const user=pathname.startsWith('/api/v1/admin/')||pathname.startsWith('/api/v1/auth/')?await staffFromCookie(req,env.DB):null;
-    const partner=api.startsWith('/auth/')||api.startsWith('/admin/')?null:await partnerFromRequest(req,env.DB);
+    const partner=api.startsWith('/auth/')||api.startsWith('/admin/')?null:await partnerFromRequest(req,env.DB,env);
     let result;
+    if(lodgingRoute.test(api)){logPeer=peerName(partner?.name);logPartnerId=partner?.id;}
     if(pathname.startsWith('/api/v1/')&&lodgingRoute.test(api))result=await handleLodging(req,env,partner,api,requireBody);
     else if(pathname.startsWith('/api/v1/auth/'))result=await handleAuth(req,env,method,api.slice('/auth'.length),user);
     else if(pathname.startsWith('/api/v1/admin/'))result=await handleAdmin(req,env,ctx,method,api.slice('/admin'.length),q,user);
     else if(pathname.startsWith('/api/v1/partner/'))result=await handlePartner(req,env,method,api.slice('/partner'.length),q,partner);
     else if(pathname.startsWith('/api/v1/')||/^(\/hotels|\/rooms|\/regions|\/hotel-bookings|\/policy)(\/|$)/.test(pathname))result=await handlePublic(req,env,ctx,method,api,q,partner);
     else result=await env.ASSETS.fetch(req);
+    if(logPeer)await incomingLog(env,req,result,logPeer,logStarted,logTrace,logPartnerId);
     return withHeaders(result,req,env);
   }catch(e){
     if(!(e instanceof ApiError)){console.error('JogjaStay API error:',e);return withHeaders(json({error:true,code:'INTERNAL_ERROR',message:'Internal server error'},500),req,env);}
-    return withHeaders(json({error:true,code:e.code,message:e.message},e.status),req,env);
+    const rejected=json({error:true,code:e.code,message:e.message},e.status);if(logPeer)await incomingLog(env,req,rejected,logPeer,logStarted,logTrace,logPartnerId);
+    return withHeaders(rejected,req,env);
   }
  }
 };

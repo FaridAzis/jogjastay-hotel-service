@@ -1,8 +1,9 @@
-import {ApiError, validRange, toRoom} from './logic.mjs';
+import {ApiError, validRange, toRoom, cancellation, localToday} from './logic.mjs';
 import {peakUsage} from './room-inventory.mjs';
+import {canonicalFeedReady} from './booking-events.mjs';
 import {semanticRegion, REGION_CONCEPTS} from './semantic.mjs';
 
-export const lodgingRoute = /^\/interop\/(capabilities|offers|holds(?:\/[\w-]+(?:\/(?:confirm|release))?)?)$/;
+export const lodgingRoute = /^\/interop\/(capabilities|offers|holds(?:\/[\w-]+(?:\/(?:confirm|release|cancel))?)?)$/;
 const fail = (status, code, message) => { throw new ApiError(status, code, message); };
 const encoder = new TextEncoder();
 const json = (body, status=200) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}});
@@ -75,10 +76,15 @@ async function snapshot(db,h) {
   if(state==='reserved')out.voucher={code:h.booking_id,bookingId:h.booking_id,roomId:h.room_id,hotelId:h.hotel_id,
     note:h.payment_method==='partner_simulated'?'Pembayaran simulasi tercatat dari aplikasi asal.':'Pembayaran kamar mengikuti prosedur JogjaStay.',startDate:h.check_in_date,endDate:h.check_out_date,
     totalPrice:h.total_price,currency:'IDR'};
-  if(state==='reserved'&&h.payment_status==='paid'&&h.payment_method==='partner_simulated'){
-    const receipt=await db.prepare('SELECT reference,amount FROM lodging_simulated_payments WHERE hold_id=?').bind(h.id).first();
-    if(!receipt||receipt.amount!==h.total_price||h.paid_amount!==h.total_price)fail(503,'PAYMENT_PROOF_UNAVAILABLE','Bukti pembayaran tidak konsisten.');
-    out.payment={method:'simulated',reference:receipt.reference,amount:receipt.amount};
+  let journal=null;
+  if(state==='cancelled'&&await cancellationReady({DB:db})){
+    journal=await db.prepare('SELECT * FROM lodging_cancellations WHERE hold_id=?').bind(h.id).first();
+    if(journal){out.paymentState=await cancelWireState(db,journal);out.refundAmount=journal.refund_amount;}
+  }
+  if((state==='reserved'&&h.payment_status==='paid'||journal&&['paid','refunded','partially_refunded'].includes(journal.payment_state))&&h.payment_method==='partner_simulated'){
+    const receipt=await db.prepare('SELECT reference,amount,created_at FROM lodging_simulated_payments WHERE hold_id=?').bind(h.id).first();
+    if(!receipt||receipt.amount!==h.total_price||h.paid_amount!==h.total_price||!Number.isFinite(Date.parse(receipt.created_at)))fail(503,'PAYMENT_PROOF_UNAVAILABLE','Bukti pembayaran tidak konsisten.');
+    out.payment={method:'simulated',reference:receipt.reference,amount:receipt.amount,paidAt:new Date(receipt.created_at).toISOString()};
   }
   return out;
 }
@@ -144,11 +150,74 @@ function parsePayment(body){
       fail(400,'INVALID_PAYMENT','Pembayaran simulasi tidak valid.');
   return p;
 }
+async function cancellationReady(env){
+  try{await env.DB.prepare('SELECT hold_id FROM lodging_cancellations LIMIT 1').bind().first();return true;}
+  catch{return false;}
+}
+async function cancelWireReady(db){try{await db.prepare('SELECT hold_id FROM lodging_cancel_wire LIMIT 1').bind().first();return true;}catch{return false;}}
+async function cancelWireState(db,row){
+ if(row.payment_state!=='not_applicable')return row.payment_state;
+ try{return (await db.prepare('SELECT payment_state FROM lodging_cancel_wire WHERE hold_id=?').bind(row.hold_id).first())?.payment_state||row.payment_state;}catch{return row.payment_state;}
+}
+async function cancelHold(env,partner,id,req,readBody,old){
+  const db=env.DB,idem=requireIdempotency(req);
+  if((req.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase()!=='application/json')
+    fail(415,'UNSUPPORTED_MEDIA_TYPE','Gunakan Content-Type application/json.');
+  const body=await readBody(req),refund=body.refund;
+  if(Object.keys(body).length!==2||body.reason!=='customer_request'||!refund||
+     typeof refund!=='object'||Array.isArray(refund)||Object.keys(refund).length!==2||
+     refund.method!=='simulated'||typeof refund.reference!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(refund.reference))
+    fail(400,'BAD_JSON','Data pembatalan tidak valid.');
+  if(!await cancellationReady(env))fail(503,'INTEROP_NOT_CONFIGURED','Jurnal pembatalan belum tersedia.');
+  const fingerprint=base64(await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify([body.reason,refund.method,refund.reference]))));
+  const lookup=()=>db.prepare('SELECT * FROM lodging_cancellations WHERE partner_id=? AND idem_key=?').bind(partner.id,idem).first();
+  const replay=async row=>{
+    if(row.hold_id!==id||row.fingerprint!==fingerprint)fail(409,'IDEMPOTENCY_CONFLICT','Kunci pembatalan telah digunakan.');
+    return json({reservationState:'cancelled',paymentState:await cancelWireState(db,row),refundAmount:row.refund_amount});
+  };
+  const prior=await lookup();if(prior)return replay(prior);
+  if(!await cancelWireReady(db))fail(503,'INTEROP_NOT_CONFIGURED','Migrasi wire pembatalan belum tersedia.');
+  if(env.INTEROP_CANCEL_ENABLED!=='true')fail(503,'INTEROP_NOT_CONFIGURED','Pembatalan mitra belum diaktifkan.');
+  const policy=cancellation({...old,status:old.booking_status});
+  if(old.state!=='reserved'||!policy.allowed)fail(409,'CANCEL_NOT_ALLOWED','Reservasi tidak dapat dibatalkan.');
+  const receipt=await db.prepare('SELECT reference,amount FROM lodging_simulated_payments WHERE hold_id=?').bind(id).first();
+  const paid=old.payment_status==='paid'&&old.payment_method==='partner_simulated'&&receipt&&receipt.amount===old.total_price&&old.paid_amount===old.total_price;
+  const legacy=old.payment_status==='unpaid'&&old.paid_amount===0&&!receipt;
+  if(!paid&&!legacy)fail(409,'CANCEL_NOT_ALLOWED','Bukti pembayaran perlu direkonsiliasi.');
+  const amount=paid?policy.refundAmount:0;
+  const state=paid?(amount===old.paid_amount?'refunded':amount>0?'partially_refunded':'paid'):'not_applicable';
+  // A single D1 batch commits the journal, booking and hold together. The insert
+  // rechecks ownership, live status and receipt; subsequent writes require this exact journal.
+  const receiptGuard=paid?
+    "b.payment_method='partner_simulated' AND b.payment_status='paid' AND b.paid_amount=h.total_price AND EXISTS(SELECT 1 FROM lodging_simulated_payments p WHERE p.hold_id=h.id AND p.amount=h.total_price)":
+    "b.payment_status='unpaid' AND b.paid_amount=0 AND NOT EXISTS(SELECT 1 FROM lodging_simulated_payments p WHERE p.hold_id=h.id)";
+  const journalGuard='EXISTS(SELECT 1 FROM lodging_cancellations c WHERE c.partner_id=? AND c.idem_key=? AND c.hold_id=? AND c.fingerprint=?)';
+  const params=[partner.id,idem,id,fingerprint];
+  await db.batch([
+    db.prepare(`INSERT INTO lodging_cancellations(partner_id,idem_key,hold_id,fingerprint,refund_amount,payment_state,created_at)
+       SELECT h.partner_id,?,h.id,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')
+       FROM lodging_holds h JOIN bookings b ON b.id=h.booking_id
+       WHERE h.id=? AND h.partner_id=? AND h.state='reserved' AND b.status='confirmed'
+       AND b.check_in_date=? AND b.check_out_date=? AND b.check_out_date>? AND h.total_price=? AND ${receiptGuard}
+       ON CONFLICT DO NOTHING`).bind(idem,fingerprint,amount,state,id,partner.id,old.check_in_date,old.check_out_date,localToday(),old.total_price),
+    db.prepare(`UPDATE bookings SET status='cancelled',cancelled_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),cancel_reason='customer_request',
+       refund_amount=?,payment_status=? WHERE id=? AND status='confirmed' AND ${journalGuard}`)
+       .bind(amount,state,old.booking_id,...params),
+    db.prepare(`UPDATE lodging_holds SET state='cancelled',customer_name=NULL,customer_phone=NULL
+       WHERE id=? AND partner_id=? AND state='reserved' AND ${journalGuard}
+       AND EXISTS(SELECT 1 FROM bookings b WHERE b.id=lodging_holds.booking_id AND b.status='cancelled')`)
+       .bind(id,partner.id,...params)
+  ]);
+  const saved=await lookup();
+  if(!saved)fail(409,'CANCEL_NOT_ALLOWED','Reservasi telah berubah.');
+  return replay(saved);
+}
 async function manage(env,partner,id,action,req,readBody) {
   const db=env.DB,where=' WHERE id=? AND partner_id=?';
   const lookup=()=>db.prepare(snapshotQuery+' WHERE h.id=? AND h.partner_id=?').bind(id,partner.id).first();
   const old=await lookup();
   if(!old)fail(404,'NOT_FOUND','Hold tidak ditemukan.');
+  if(action==='cancel')return cancelHold(env,partner,id,req,readBody,old);
   if(action==='confirm'){
     const pay=parsePayment(await readBody(req,{allowEmpty:true}));
     const idem=requireIdempotency(req);
@@ -215,7 +284,9 @@ export async function handleLodging(req,env,partner,path,readBody) {
     await env.DB.prepare('SELECT id FROM lodging_holds LIMIT 1').bind().first();
     const pay=await paymentEnabled(env);
     return json({contract:'0.2.0',provider:'hotel',entityTypes:['lodging'],holds:true,durableStorage:true,holdTtlMinutes:15,
-      endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:pay,paymentMode:pay?'simulated':'none'});
+      endDateExclusive:true,location:'region',requiredCustomerFields:['name','phone'],optionalCustomerFields:['email'],maxQuantity:1,paymentSupported:pay,paymentMode:pay?'simulated':'none',
+      ...(env.INTEROP_CANCEL_ENABLED==='true'&&await cancellationReady(env)&&await cancelWireReady(env.DB)?{cancelSupported:true}:{}),
+      ...(await canonicalFeedReady(env)?{bookingEvents:true}:{})});
   }
   if(route==='offers'&&req.method==='GET')return offers(req,env.DB,partner.id,await hmac(env.LODGING_OFFER_SIGNING_KEY));
   if(route==='holds'&&!id&&req.method==='POST'){
