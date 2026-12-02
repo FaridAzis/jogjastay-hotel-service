@@ -33,9 +33,26 @@ export async function canonicalFeedReady(env){
   return old.n<1000000000000&&Number.isSafeInteger(1000000000000+current.n);
  }catch{return false;}
 }
+// Separate inbound itinerary reader; never overwrite the existing peer map.
+async function itineraryReader(req,env,token){
+ const secret=env.BOOKING_EVENT_ITINERARY_READER_TOKEN;
+ const url=new URL(req.url),start=String(env.BOOKING_EVENT_ITINERARY_READER_START_AT||''),end=String(env.BOOKING_EVENT_ITINERARY_READER_EXPIRES_AT||''),now=Math.floor(Date.now()/1000);
+ if(env.BOOKING_EVENT_SCOPE!=='staging'||env.BOOKING_EVENT_CANONICAL_ENABLED!=='true'||url.origin!=='https://jogjastay-interop-02.jogjawisata.workers.dev'||req.method!=='GET'||url.pathname!=='/api/v1/interop/booking-events'||!/^\d{10}$/.test(start)||!/^\d{10}$/.test(end)||!(Number(start)<=now&&now<Number(end)&&Number(end)-Number(start)<=86400)||typeof secret!=='string'||!(/^[a-f0-9]{64}$/).test(secret))return false;
+ const keys=await canonicalReaderKeys(env);
+ if(!keys||keys.has('itinerary')||[...keys.values()].includes(secret)||!keys.has('transport')||!keys.has('wisata'))return false;
+ if(Object.entries(env).some(([k,v])=>k!=='BOOKING_EVENT_ITINERARY_READER_TOKEN'&&typeof v==='string'&&/(_TOKEN|_SECRET|_PASSWORD|_SIGNING_KEY)$/.test(k)&&v===secret))return false;
+ try{
+  const digest=async s=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
+  const expected=await digest(secret),actual=await digest(token);
+  const hex=Array.from(expected,b=>b.toString(16).padStart(2,'0')).join('');
+  if(await env.DB.prepare('SELECT id FROM api_clients WHERE token_hash=?').bind(hex).first())return false;
+  let diff=0;for(let j=0;j<32;j++)diff|=expected[j]^actual[j];return diff===0;
+ }catch{return false;}
+}
 async function authorized(req,env){
  const token=(req.headers.get('Authorization')||'').match(/^Bearer (.{32,256})$/)?.[1];
  if(!token)return false;
+ if(await itineraryReader(req,env,token))return true;
  const keys=env.BOOKING_EVENT_CANONICAL_ENABLED==='true'?await canonicalReaderKeys(env):readerKeys(env);
  if(!keys)return false;
  const digest=async s=>new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
@@ -47,6 +64,7 @@ async function authorized(req,env){
 export async function bookingEventPeer(req,env){
  if(!await authorized(req,env))return null;
  const token=req.headers.get('Authorization')?.match(/^Bearer (.{32,256})$/)?.[1];
+ if(token&&await itineraryReader(req,env,token))return 'itinerary';
  for(const item of String(env.BOOKING_EVENT_FEED_KEYS||'').split(',')){
   const [peer,...parts]=item.trim().split(':');
   if(parts.join(':').trim()===token)return peer;

@@ -233,3 +233,18 @@ test('native external event pull uses Workers-compatible manual redirect and rej
  const env={DB:D1,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_WISATA_TOKEN:token};
  await assert.rejects(syncPeerEvents(env,'wisata'),/HTTP_302/);assert.equal(calls,1);assert.equal(db.prepare('SELECT COUNT(*) n FROM booking_event_inbox').get().n,0);
 });
+
+
+test('isolated itinerary reader preserves peer map and is scoped to canonical GET and window',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('../db/schema.sql',import.meta.url),'utf8'));
+ const original='transport:local-transport-reader-fixture-123456789,wisata:local-wisata-reader-fixture-123456789';
+ const token='a'.repeat(64),now=Math.floor(Date.now()/1000);
+ const env={BOOKING_EVENT_FEED_KEYS:original,BOOKING_EVENT_SCOPE:'staging',BOOKING_EVENT_CANONICAL_ENABLED:'true',BOOKING_EVENT_ITINERARY_READER_TOKEN:token,BOOKING_EVENT_ITINERARY_READER_START_AT:String(now-60),BOOKING_EVENT_ITINERARY_READER_EXPIRES_AT:String(now+60),DB:{prepare(sql){return {bind(...args){return {first:async()=>db.prepare(sql).get(...args),all:async()=>({results:db.prepare(sql).all(...args)})}}}}}};
+ const {bookingEventFeed,bookingEventPeer}=await import('../src/booking-events.mjs');
+ const req=(key=token,origin='https://jogjastay-interop-02.jogjawisata.workers.dev',path='/api/v1/interop/booking-events',method='GET')=>new Request(origin+path,{method,headers:{Authorization:'Bearer '+key}});
+ assert.equal((await bookingEventFeed(req(),env)).status,200);assert.equal(await bookingEventPeer(req(),env),'itinerary');
+ for(const bad of [req('b'.repeat(64)),req(token,'https://example.com'),req(token,undefined,'/api/v1/interop/catalog-events'),req(token,undefined,undefined,'POST')])assert.equal((await bookingEventFeed(bad,env)).status,401);
+ assert.equal((await bookingEventFeed(req('local-transport-reader-fixture-123456789'),env)).status,200);
+ for(const patch of [{BOOKING_EVENT_SCOPE:'production'},{BOOKING_EVENT_CANONICAL_ENABLED:'false'},{BOOKING_EVENT_ITINERARY_READER_EXPIRES_AT:String(now)},{BOOKING_EVENT_ITINERARY_READER_START_AT:String(now+1)},{INTEROP_LOG_READ_TOKEN:token},{BOOKING_EVENT_FEED_KEYS:original+',itinerary:'+'b'.repeat(64)}])assert.equal((await bookingEventFeed(req(),{...env,...patch})).status,401);
+ assert.equal(env.BOOKING_EVENT_FEED_KEYS,original);
+});
