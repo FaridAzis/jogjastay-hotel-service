@@ -1,0 +1,29 @@
+name: PM030 Phase 11 Stay form QA (isolated fixtures)
+on:
+  push:
+    branches: [ops/pm030-phase11-form-qa-20261205]
+    paths: ['.github/workflows/pm030-phase11-form-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: pm030-phase11-qa-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  chromium-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated Chromium browser only
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+      - name: Verify customer form, add-ons, consent, pricing, receipts and retries with mock HTTP
+        run: node test/interop-consumer-browser-smoke.mjs
+      - name: Record immutable source
+        run: git rev-parse HEAD
